@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
-  Bell,
+  BellRing,
   BookOpen,
+  Clock,
   FileText,
   Globe,
   Inbox,
+  Keyboard,
+  Layers,
   Menu,
   Moon,
   PenSquare,
@@ -15,7 +18,6 @@ import {
   Send,
   Settings,
   ShieldCheck,
-  Sparkles,
   Sun,
   Users,
   VolumeX,
@@ -30,12 +32,13 @@ interface TopNavProps {
   searchQuery: string;
   demoMode: boolean;
   onSelectView: (v: ViewMode) => void;
-  onSearchChange: (q: string) => void;
+  onOpenPalette: () => void;
+  onClearSearch: () => void;
   onCompose: () => void;
   onToggleTheme: () => void;
   onToggleLocale: () => void;
+  onOpenShortcuts: () => void;
   onSimulate: (preset: 'new_person' | 'tracked_newsletter' | 'spam_cold') => void;
-  searchInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
 export const TopNav: React.FC<TopNavProps> = ({
@@ -45,27 +48,30 @@ export const TopNav: React.FC<TopNavProps> = ({
   searchQuery,
   demoMode,
   onSelectView,
-  onSearchChange,
+  onOpenPalette,
+  onClearSearch,
   onCompose,
   onToggleTheme,
   onToggleLocale,
+  onOpenShortcuts,
   onSimulate,
-  searchInputRef,
 }) => {
   const t = strings[user.locale];
   const [menuOpen, setMenuOpen] = useState(false);
-  const [simOpen, setSimOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  const simRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const close = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-      if (simRef.current && !simRef.current.contains(e.target as Node)) setSimOpen(false);
     };
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
   }, []);
+
+  const go = (v: ViewMode) => {
+    setMenuOpen(false);
+    onSelectView(v);
+  };
 
   return (
     <header className="hoi-nav">
@@ -89,7 +95,7 @@ export const TopNav: React.FC<TopNavProps> = ({
             }`}
             onClick={() => onSelectView('screener')}
           >
-            <ShieldCheck size={15} />
+            <ShieldCheck size={14} />
             <span>{t.screener}</span>
             {summary.screenerPending > 0 && (
               <span className="pill-count">{summary.screenerPending}</span>
@@ -97,14 +103,15 @@ export const TopNav: React.FC<TopNavProps> = ({
           </button>
         </div>
 
-        <nav className="hoi-nav-tabs" aria-label="Main Navigation">
+        {/* Clean 3 primary spaces — NO badge noise on Feed or Paper Trail */}
+        <nav className="hoi-nav-tabs" aria-label="Postfach-Bereiche">
           <button
             id="nav-imbox"
             type="button"
             className={`nav-tab ${view === 'imbox' ? 'active' : ''}`}
             onClick={() => onSelectView('imbox')}
           >
-            <Inbox size={15} />
+            <Inbox size={14} />
             <span>{t.imbox}</span>
             {summary.imboxUnseen > 0 && <span className="tab-badge">{summary.imboxUnseen}</span>}
           </button>
@@ -115,9 +122,8 @@ export const TopNav: React.FC<TopNavProps> = ({
             className={`nav-tab ${view === 'feed' ? 'active' : ''}`}
             onClick={() => onSelectView('feed')}
           >
-            <BookOpen size={15} />
+            <BookOpen size={14} />
             <span>{t.feed}</span>
-            {summary.feedUnseen > 0 && <span className="tab-badge">{summary.feedUnseen}</span>}
           </button>
 
           <button
@@ -126,33 +132,25 @@ export const TopNav: React.FC<TopNavProps> = ({
             className={`nav-tab ${view === 'paper_trail' ? 'active' : ''}`}
             onClick={() => onSelectView('paper_trail')}
           >
-            <Receipt size={15} />
+            <Receipt size={14} />
             <span>{t.paperTrail}</span>
-          </button>
-
-          <button
-            id="nav-everything"
-            type="button"
-            className={`nav-tab ${view === 'everything' ? 'active' : ''}`}
-            onClick={() => onSelectView('everything')}
-          >
-            <Archive size={15} />
-            <span>{t.everything}</span>
           </button>
         </nav>
 
         <div className="hoi-nav-actions">
-          <div className="search-box">
-            <Search size={14} />
-            <input
-              ref={searchInputRef}
-              id="global-search"
-              type="search"
-              placeholder={t.searchPlaceholder}
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-            />
-          </div>
+          <button
+            id="btn-search-palette"
+            type="button"
+            className={`search-trigger ${searchQuery ? 'has-query' : ''}`}
+            onClick={() => (searchQuery ? onClearSearch() : onOpenPalette())}
+            title={searchQuery ? 'Suchfilter zurücksetzen' : 'Suchen & Springen (⌘K)'}
+          >
+            <span className="search-trigger-left">
+              <Search size={13} />
+              <span>{searchQuery ? `„${searchQuery}“` : t.searchTrigger}</span>
+            </span>
+            <kbd>{searchQuery ? '×' : '⌘K'}</kbd>
+          </button>
 
           <button
             id="btn-compose"
@@ -164,200 +162,253 @@ export const TopNav: React.FC<TopNavProps> = ({
             <span>{t.compose}</span>
           </button>
 
-          {demoMode && (
-            <div className="dropdown-wrap" ref={simRef}>
-              <button
-                id="btn-simulate-menu"
-                type="button"
-                className="btn btn-icon"
-                title={t.simulateMail}
-                onClick={() => setSimOpen((s) => !s)}
-              >
-                <Sparkles size={15} />
-              </button>
-              {simOpen && (
-                <div className="dropdown-menu">
-                  <div
-                    style={{
-                      padding: '6px 10px',
-                      fontSize: '11.5px',
-                      fontWeight: 700,
-                      color: 'var(--ink-muted)',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    {t.simulateMail}
-                  </div>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    onClick={() => {
-                      setSimOpen(false);
-                      onSimulate('new_person');
-                    }}
-                  >
-                    <span className="dropdown-item-left">
-                      <Bell size={14} /> Neue Person (→ Screener)
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    onClick={() => {
-                      setSimOpen(false);
-                      onSimulate('tracked_newsletter');
-                    }}
-                  >
-                    <span className="dropdown-item-left">
-                      <ShieldCheck size={14} /> Newsletter mit 2 Spy-Pixeln
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    onClick={() => {
-                      setSimOpen(false);
-                      onSimulate('spam_cold');
-                    }}
-                  >
-                    <span className="dropdown-item-left">
-                      <VolumeX size={14} /> Cold-Sales-Mail (→ Blockieren)
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           <div className="dropdown-wrap" ref={menuRef}>
             <button
               id="btn-hoi-menu"
               type="button"
               className="btn btn-icon"
-              aria-label="HOI Menu"
+              aria-label="HOI Menü"
               onClick={() => setMenuOpen((o) => !o)}
             >
-              <Menu size={16} />
+              <Menu size={15} />
             </button>
 
             {menuOpen && (
-              <div className="dropdown-menu">
-                <button
-                  id="menu-files"
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSelectView('files');
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <FileText size={15} /> {t.files}
-                  </span>
-                </button>
-                <button
-                  id="menu-clips"
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSelectView('clips');
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <Scissors size={15} /> {t.clips}
-                  </span>
-                </button>
-                <button
-                  id="menu-world"
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSelectView('world');
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <Globe size={15} /> {t.world}
-                  </span>
-                </button>
-                <div className="dropdown-sep" />
-                <button
-                  id="menu-senders"
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSelectView('senders');
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <Users size={15} /> {t.senders}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSelectView('sent');
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <Send size={15} /> {t.sent}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSelectView('ignored');
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <VolumeX size={15} /> {t.ignored}
-                  </span>
-                </button>
-                <div className="dropdown-sep" />
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onToggleTheme();
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    {user.theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-                    {user.theme === 'dark' ? 'Hell-Modus' : 'Dunkel-Modus'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onToggleLocale();
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <Globe size={15} /> Sprache: {user.locale.toUpperCase()}
-                  </span>
-                </button>
-                <button
-                  id="menu-settings"
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSelectView('settings');
-                  }}
-                >
-                  <span className="dropdown-item-left">
-                    <Settings size={15} /> {t.settings}
-                  </span>
-                </button>
+              <div className="hoi-launcher-menu">
+                <div className="launcher-grid">
+                  <button
+                    type="button"
+                    className={`launcher-item ${view === 'imbox' ? 'active' : ''}`}
+                    onClick={() => go('imbox')}
+                  >
+                    <span className="launcher-item-left">
+                      <Inbox size={14} /> {t.imbox}
+                    </span>
+                    <kbd>1</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    className={`launcher-item ${view === 'reply_later' ? 'active' : ''}`}
+                    onClick={() => go('reply_later')}
+                  >
+                    <span className="launcher-item-left">
+                      <Clock size={14} /> {t.replyLater}
+                    </span>
+                    <kbd>4</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    className={`launcher-item ${view === 'feed' ? 'active' : ''}`}
+                    onClick={() => go('feed')}
+                  >
+                    <span className="launcher-item-left">
+                      <BookOpen size={14} /> {t.feed}
+                    </span>
+                    <kbd>2</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    className={`launcher-item ${view === 'set_aside' ? 'active' : ''}`}
+                    onClick={() => go('set_aside')}
+                  >
+                    <span className="launcher-item-left">
+                      <Layers size={14} /> {t.setAside}
+                    </span>
+                    <kbd>5</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    className={`launcher-item ${view === 'paper_trail' ? 'active' : ''}`}
+                    onClick={() => go('paper_trail')}
+                  >
+                    <span className="launcher-item-left">
+                      <Receipt size={14} /> {t.paperTrail}
+                    </span>
+                    <kbd>3</kbd>
+                  </button>
+                  <button
+                    id="menu-bubble-up"
+                    type="button"
+                    className={`launcher-item ${view === 'bubble_up' ? 'active' : ''}`}
+                    onClick={() => go('bubble_up')}
+                  >
+                    <span className="launcher-item-left">
+                      <BellRing size={14} /> {t.bubbleUpView}
+                    </span>
+                    <kbd>6</kbd>
+                  </button>
+                </div>
+
+                <div className="launcher-sep" />
+
+                <div className="launcher-grid">
+                  <button
+                    id="menu-files"
+                    type="button"
+                    className={`launcher-item ${view === 'files' ? 'active' : ''}`}
+                    onClick={() => go('files')}
+                  >
+                    <span className="launcher-item-left">
+                      <FileText size={14} /> {t.files}
+                    </span>
+                  </button>
+                  <button
+                    id="menu-clips"
+                    type="button"
+                    className={`launcher-item ${view === 'clips' ? 'active' : ''}`}
+                    onClick={() => go('clips')}
+                  >
+                    <span className="launcher-item-left">
+                      <Scissors size={14} /> {t.clips}
+                    </span>
+                  </button>
+                  <button
+                    id="menu-world"
+                    type="button"
+                    className={`launcher-item ${view === 'world' ? 'active' : ''}`}
+                    onClick={() => go('world')}
+                  >
+                    <span className="launcher-item-left">
+                      <Globe size={14} /> {t.world}
+                    </span>
+                  </button>
+                  <button
+                    id="menu-senders"
+                    type="button"
+                    className={`launcher-item ${view === 'senders' ? 'active' : ''}`}
+                    onClick={() => go('senders')}
+                  >
+                    <span className="launcher-item-left">
+                      <Users size={14} /> {t.senders}
+                    </span>
+                  </button>
+                  <button
+                    id="nav-everything"
+                    type="button"
+                    className={`launcher-item ${view === 'everything' ? 'active' : ''}`}
+                    onClick={() => go('everything')}
+                  >
+                    <span className="launcher-item-left">
+                      <Archive size={14} /> {t.everything}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`launcher-item ${view === 'sent' ? 'active' : ''}`}
+                    onClick={() => go('sent')}
+                  >
+                    <span className="launcher-item-left">
+                      <Send size={14} /> {t.sent}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`launcher-item ${view === 'ignored' ? 'active' : ''}`}
+                    onClick={() => go('ignored')}
+                  >
+                    <span className="launcher-item-left">
+                      <VolumeX size={14} /> {t.ignored}
+                    </span>
+                  </button>
+                  <button
+                    id="menu-settings"
+                    type="button"
+                    className={`launcher-item ${view === 'settings' ? 'active' : ''}`}
+                    onClick={() => go('settings')}
+                  >
+                    <span className="launcher-item-left">
+                      <Settings size={14} /> {t.settings}
+                    </span>
+                  </button>
+                </div>
+
+                {demoMode && (
+                  <>
+                    <div className="launcher-sep" />
+                    <div
+                      style={{
+                        padding: '2px 6px 6px',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: 'var(--ink-3)',
+                      }}
+                    >
+                      {t.simulateMail}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: '0 4px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onSimulate('new_person');
+                        }}
+                      >
+                        Neue Person
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onSimulate('tracked_newsletter');
+                        }}
+                      >
+                        Newsletter + Pixel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onSimulate('spam_cold');
+                        }}
+                      >
+                        Cold-Mail
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                <div className="launcher-sep" />
+
+                <div className="launcher-footer">
+                  <button
+                    id="btn-toggle-theme"
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onToggleTheme();
+                    }}
+                  >
+                    {user.theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+                    {user.theme === 'dark' ? 'Hell' : 'Dunkel'}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onToggleLocale();
+                    }}
+                  >
+                    <Globe size={13} /> {user.locale.toUpperCase()}
+                  </button>
+
+                  <button
+                    id="menu-shortcuts"
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenShortcuts();
+                    }}
+                  >
+                    <Keyboard size={13} /> <kbd>?</kbd>
+                  </button>
+                </div>
               </div>
             )}
           </div>

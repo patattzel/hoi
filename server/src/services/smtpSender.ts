@@ -79,8 +79,9 @@ export async function sendOutboundEmail(
     },
   });
 
+  const senderDisplayName = payload.from.name || config.cloudron.smtp.fromDisplayName || 'HOI';
   const info = await transporter.sendMail({
-    from: payload.from.name ? `"${payload.from.name}" <${fromAddr}>` : fromAddr,
+    from: senderDisplayName ? `"${senderDisplayName}" <${fromAddr}>` : fromAddr,
     to: payload.to.map((a) => (a.name ? `"${a.name}" <${a.address}>` : a.address)),
     cc: payload.cc?.map((a) => (a.name ? `"${a.name}" <${a.address}>` : a.address)),
     subject: payload.subject,

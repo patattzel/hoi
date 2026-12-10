@@ -90,6 +90,7 @@ export const api = {
       is_set_aside: boolean;
       is_ignored: boolean;
       bubble_up_at: string | null;
+      bubbled_up: boolean;
       subject: string;
       box: string;
     }>
@@ -97,6 +98,12 @@ export const api = {
     request<{ thread: ThreadSummary }>(`/api/threads/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    }),
+
+  bulkPatchThreads: (threadIds: string[], patch: Record<string, unknown>) =>
+    request<{ ok: boolean; updated: number }>('/api/threads/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ threadIds, patch }),
     }),
 
   mergeThread: (targetId: string, sourceThreadId: string) =>

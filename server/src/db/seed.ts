@@ -260,6 +260,25 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
     forceSeen: true,
   });
 
+  // Thread 6: Scheduled Bubble Up (hidden from Imbox until future timestamp)
+  const tax = await ingestEmail(db, {
+    userId: user.id,
+    from: { name: 'Steuerbüro König', address: 'kanzlei@koenig-steuer.de' },
+    to: [me],
+    subject: 'Unterlagen für den Jahresabschluss bis nächste Woche',
+    html: `<p>Hallo ${user.display_name},</p>
+      <p>kurze Erinnerung: Bitte lade uns die Belege für Q4 bis Ende nächster Woche im Mandantenportal hoch, damit wir alles sauber abschließen können.</p>
+      <p>Viele Grüße,<br/>Sarah König</p>`,
+    receivedAt: hoursAgo(50),
+    forceBox: 'imbox',
+    forceSeen: true,
+  });
+
+  await db.query(
+    `UPDATE threads SET bubble_up_at = $1 WHERE id = $2`,
+    [new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(), tax.threadId]
+  );
+
   // =========================================================================
   // 3. THE FEED (Expanded calm reading stream for newsletters!)
   // =========================================================================

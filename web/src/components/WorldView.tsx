@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, Globe, Rss, Send, Trash2, Users } from 'lucide-react';
+import { ExternalLink, Rss, Send, Trash2 } from 'lucide-react';
 import type { WorldPost, WorldSubscriber } from '../types';
 import { api } from '../api';
 import { Locale } from '../i18n';
@@ -37,7 +37,7 @@ export const WorldView: React.FC<WorldViewProps> = ({ locale, onToast }) => {
       await api.createWorldPost(title.trim(), body.trim());
       setTitle('');
       setBody('');
-      onToast('Beitrag auf HOI World veröffentlicht & im RSS-Feed!');
+      onToast('Beitrag auf HOI World veröffentlicht');
       load();
     } finally {
       setPublishing(false);
@@ -48,30 +48,26 @@ export const WorldView: React.FC<WorldViewProps> = ({ locale, onToast }) => {
     <div>
       <div className="page-header">
         <div className="page-title-wrap">
-          <h1>
-            <Globe size={27} color="var(--brand)" />
-            HOI World
-          </h1>
+          <h1>HOI World</h1>
           <p className="page-subtitle">
             {locale === 'de'
-              ? `Schreibe eine E-Mail an ${worldEmail} oder direkt hier – HOI veröffentlicht sie automatisch als Blogpost, RSS-Feed & Newsletter.`
-              : `Email ${worldEmail} or publish right here — HOI turns it into a public blog post, RSS feed & newsletter.`}
+              ? `Schreibe eine E-Mail an ${worldEmail} oder direkt hier – HOI veröffentlicht sie als Blogpost und RSS-Feed.`
+              : `Email ${worldEmail} or publish directly here — HOI turns it into a public blog post and RSS feed.`}
           </p>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <a href="/world" target="_blank" rel="noreferrer" className="btn btn-sm">
-            <ExternalLink size={14} /> Blog öffnen
+            <ExternalLink size={13} /> Blog öffnen
           </a>
-          <a href="/world/feed.xml" target="_blank" rel="noreferrer" className="btn btn-sm btn-amber">
-            <Rss size={14} /> RSS-Feed
+          <a href="/world/feed.xml" target="_blank" rel="noreferrer" className="btn btn-sm btn-stamp">
+            <Rss size={13} /> RSS-Feed
           </a>
         </div>
       </div>
 
-      {/* New Post Composer */}
       <form className="sheet" style={{ padding: 22 }} onSubmit={handlePublish}>
-        <h2 style={{ margin: '0 0 14px', fontSize: 17, fontWeight: 800 }}>
+        <h2 style={{ margin: '0 0 14px', fontSize: 16.5, fontWeight: 700 }}>
           Neuen Beitrag veröffentlichen
         </h2>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -85,7 +81,7 @@ export const WorldView: React.FC<WorldViewProps> = ({ locale, onToast }) => {
             />
           </div>
           <div className="field">
-            <label>Beitragstext</label>
+            <label>Beitragstext (unterstützt **fett**, *kursiv*, `code`, &gt; Zitate)</label>
             <textarea
               id="world-post-body"
               rows={5}
@@ -94,58 +90,58 @@ export const WorldView: React.FC<WorldViewProps> = ({ locale, onToast }) => {
               placeholder="Schreib einfach los – wie in einer normalen E-Mail…"
             />
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              E-Mail-Shortcut: Sende einfach an <code>{worldEmail}</code>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 12.5, color: 'var(--ink-3)' }}>
+              E-Mail-Shortcut: <code>{worldEmail}</code>
             </span>
             <button
               id="btn-publish-world"
               type="submit"
-              className="btn btn-primary"
+              className="btn btn-primary btn-sm"
               disabled={publishing || !title.trim() || !body.trim()}
             >
-              <Send size={14} /> Veröffentlichen
+              <Send size={13} /> Veröffentlichen
             </button>
           </div>
         </div>
       </form>
 
-      {/* Published Posts */}
+      <div className="imbox-top-bar" style={{ marginTop: 22 }}>
+        <span className="section-label">
+          Veröffentlichte Beiträge <span className="count">{posts.length}</span>
+        </span>
+      </div>
       <section className="sheet">
-        <div className="section-heading">
-          <span>Veröffentlichte Beiträge</span>
-          <span>{posts.length}</span>
-        </div>
         {posts.length === 0 ? (
-          <div style={{ padding: 24, color: 'var(--ink-muted)' }}>Noch keine Beiträge.</div>
+          <div style={{ padding: 20, color: 'var(--ink-3)' }}>Noch keine Beiträge.</div>
         ) : (
           posts.map((p) => (
             <div key={p.id} className="paper-row" style={{ cursor: 'default' }}>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 700, fontSize: 15.5 }}>{p.title}</div>
-                <div style={{ fontSize: 13.5, color: 'var(--ink-secondary)', marginTop: 2 }}>
+                <div style={{ fontWeight: 600, fontSize: 15 }}>{p.title}</div>
+                <div style={{ fontSize: 13.5, color: 'var(--ink-2)', marginTop: 2 }}>
                   {p.excerpt}
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                 <a
                   href={`/world/${p.slug}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn btn-sm"
+                  className="btn btn-xs"
                 >
-                  <ExternalLink size={13} /> Lesen
+                  <ExternalLink size={12} /> Lesen
                 </a>
                 <button
                   type="button"
                   className="btn btn-icon btn-ghost"
                   onClick={async () => {
                     await api.deleteWorldPost(p.id);
-                    onToast('Beitrag gelöscht');
+                    onToast('Beitrag entfernt');
                     load();
                   }}
                 >
-                  <Trash2 size={14} />
+                  <Trash2 size={13} />
                 </button>
               </div>
             </div>
@@ -153,22 +149,20 @@ export const WorldView: React.FC<WorldViewProps> = ({ locale, onToast }) => {
         )}
       </section>
 
-      {/* Subscribers */}
+      <div className="imbox-top-bar" style={{ marginTop: 22 }}>
+        <span className="section-label">
+          Newsletter-Abonnenten <span className="count">{subscribers.length}</span>
+        </span>
+      </div>
       <section className="sheet">
-        <div className="section-heading">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Users size={13} /> Newsletter-Abonnenten
-          </span>
-          <span>{subscribers.length}</span>
-        </div>
         {subscribers.length === 0 ? (
-          <div style={{ padding: 20, color: 'var(--ink-muted)', fontSize: 14 }}>
+          <div style={{ padding: 20, color: 'var(--ink-3)', fontSize: 13.5 }}>
             Noch keine Abonnenten – Besucher können sich direkt auf <code>/world</code> eintragen.
           </div>
         ) : (
           subscribers.map((s) => (
             <div key={s.id} className="paper-row" style={{ cursor: 'default' }}>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13.5 }}>{s.email}</span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>{s.email}</span>
               <button
                 type="button"
                 className="btn btn-icon btn-ghost"
@@ -177,7 +171,7 @@ export const WorldView: React.FC<WorldViewProps> = ({ locale, onToast }) => {
                   load();
                 }}
               >
-                <Trash2 size={14} />
+                <Trash2 size={13} />
               </button>
             </div>
           ))

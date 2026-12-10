@@ -22,7 +22,12 @@ import {
   ingestEmail,
   slugify,
 } from '../services/ingestion.js';
-import { plainTextToHtml, sanitizeEmailHtml, stripHtmlToSnippet } from '../services/sanitizer.js';
+import {
+  formatComposedTextToHtml,
+  plainTextToHtml,
+  sanitizeEmailHtml,
+  stripHtmlToSnippet,
+} from '../services/sanitizer.js';
 import { sendOutboundEmail } from '../services/smtpSender.js';
 import { ImapSyncWorker } from '../services/imapWorker.js';
 import { BubbleUpWorker } from '../services/bubbleUpWorker.js';
@@ -239,14 +244,18 @@ export function createApiRouter(
           paper_trail_total: string;
           reply_later_count: string;
           set_aside_count: string;
+          bubble_up_scheduled_count: string;
+          bubbled_up_count: string;
         }>(
           `SELECT
-             COUNT(*) FILTER (WHERE box = 'imbox' AND is_seen = FALSE AND is_ignored = FALSE)::text AS imbox_unseen,
-             COUNT(*) FILTER (WHERE box = 'imbox' AND is_ignored = FALSE)::text AS imbox_total,
+             COUNT(*) FILTER (WHERE box = 'imbox' AND is_seen = FALSE AND is_ignored = FALSE AND (bubble_up_at IS NULL OR bubble_up_at <= NOW()))::text AS imbox_unseen,
+             COUNT(*) FILTER (WHERE box = 'imbox' AND is_ignored = FALSE AND (bubble_up_at IS NULL OR bubble_up_at <= NOW()))::text AS imbox_total,
              COUNT(*) FILTER (WHERE box = 'feed' AND is_seen = FALSE AND is_ignored = FALSE)::text AS feed_unseen,
              COUNT(*) FILTER (WHERE box = 'paper_trail')::text AS paper_trail_total,
              COUNT(*) FILTER (WHERE is_reply_later = TRUE)::text AS reply_later_count,
-             COUNT(*) FILTER (WHERE is_set_aside = TRUE)::text AS set_aside_count
+             COUNT(*) FILTER (WHERE is_set_aside = TRUE)::text AS set_aside_count,
+             COUNT(*) FILTER (WHERE bubble_up_at IS NOT NULL AND bubble_up_at > NOW())::text AS bubble_up_scheduled_count,
+             COUNT(*) FILTER (WHERE bubbled_up = TRUE AND is_ignored = FALSE)::text AS bubbled_up_count
            FROM threads WHERE user_id = $1`,
           [userId]
         ),
@@ -265,6 +274,8 @@ export function createApiRouter(
         paperTrailTotal: Number(c?.paper_trail_total || 0),
         replyLaterCount: Number(c?.reply_later_count || 0),
         setAsideCount: Number(c?.set_aside_count || 0),
+        bubbleUpScheduledCount: Number(c?.bubble_up_scheduled_count || 0),
+        bubbledUpCount: Number(c?.bubbled_up_count || 0),
         spyPixelsBlockedTotal: Number(pixelsRes.rows[0]?.total || 0),
       });
     } catch (err) {
@@ -462,7 +473,9 @@ export function createApiRouter(
       const conditions: string[] = ['t.user_id = $1'];
 
       if (box === 'imbox') {
-        conditions.push(`t.box = 'imbox' AND t.is_ignored = FALSE`);
+        conditions.push(
+          `t.box = 'imbox' AND t.is_ignored = FALSE AND (t.bubble_up_at IS NULL OR t.bubble_up_at <= NOW())`
+        );
       } else if (box === 'feed') {
         conditions.push(`t.box = 'feed' AND t.is_ignored = FALSE`);
       } else if (box === 'paper_trail') {
@@ -471,6 +484,8 @@ export function createApiRouter(
         conditions.push(`t.is_reply_later = TRUE`);
       } else if (box === 'set_aside') {
         conditions.push(`t.is_set_aside = TRUE`);
+      } else if (box === 'bubble_up') {
+        conditions.push(`(t.bubble_up_at IS NOT NULL OR t.bubbled_up = TRUE)`);
       } else if (box === 'sent') {
         conditions.push(`EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.direction = 'outbound')`);
       } else if (box === 'ignored') {
@@ -493,6 +508,13 @@ export function createApiRouter(
           )
         )`);
       }
+
+      const orderBy =
+        box === 'imbox'
+          ? 't.bubbled_up DESC, t.last_message_at DESC'
+          : box === 'bubble_up'
+          ? 't.bubbled_up DESC, COALESCE(t.bubble_up_at, t.last_message_at) ASC'
+          : 't.last_message_at DESC';
 
       const threadsRes = await db.query<{
         id: string;
@@ -526,7 +548,7 @@ export function createApiRouter(
          FROM threads t
          LEFT JOIN senders s ON s.user_id = t.user_id AND LOWER(s.email) = LOWER(t.primary_sender_email)
          WHERE ${conditions.join(' AND ')}
-         ORDER BY t.last_message_at DESC
+         ORDER BY ${orderBy}
          LIMIT 100`,
         params
       );
@@ -665,6 +687,7 @@ export function createApiRouter(
           assign('bubbled_up', false);
         }
       }
+      if (typeof body.bubbled_up === 'boolean') assign('bubbled_up', body.bubbled_up);
       if (typeof body.subject === 'string' && body.subject.trim()) {
         assign('subject', body.subject.trim());
       }
@@ -693,6 +716,66 @@ export function createApiRouter(
       }
 
       res.json({ thread: updated.rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/threads/bulk', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const threadIds = Array.isArray(req.body?.threadIds)
+        ? (req.body.threadIds as unknown[]).map(String).filter(Boolean)
+        : [];
+      const patch = req.body?.patch || {};
+
+      if (threadIds.length === 0) {
+        res.status(400).json({ error: 'Keine Threads ausgewählt' });
+        return;
+      }
+
+      const sets: string[] = [];
+      const params: unknown[] = [];
+
+      const assign = (col: string, val: unknown) => {
+        params.push(val);
+        sets.push(`${col} = $${params.length}`);
+      };
+
+      if (typeof patch.is_seen === 'boolean') {
+        assign('is_seen', patch.is_seen);
+        if (patch.is_seen) assign('bubbled_up', false);
+      }
+      if (typeof patch.is_reply_later === 'boolean') assign('is_reply_later', patch.is_reply_later);
+      if (typeof patch.is_set_aside === 'boolean') assign('is_set_aside', patch.is_set_aside);
+      if (typeof patch.is_ignored === 'boolean') assign('is_ignored', patch.is_ignored);
+      if (typeof patch.box === 'string') assign('box', patch.box);
+      if (patch.bubble_up_at !== undefined) {
+        assign(
+          'bubble_up_at',
+          patch.bubble_up_at ? new Date(String(patch.bubble_up_at)).toISOString() : null
+        );
+        if (patch.bubble_up_at) {
+          assign('is_seen', true);
+          assign('bubbled_up', false);
+        }
+      }
+
+      if (sets.length === 0) {
+        res.status(400).json({ error: 'Keine Änderungen angegeben' });
+        return;
+      }
+
+      sets.push('updated_at = NOW()');
+      params.push(userId, threadIds);
+
+      const updated = await db.query(
+        `UPDATE threads SET ${sets.join(', ')}
+         WHERE user_id = $${params.length - 1} AND id = ANY($${params.length}::text[])`,
+        params
+      );
+
+      res.json({ ok: true, updated: updated.rowCount });
     } catch (err) {
       next(err);
     }
@@ -792,7 +875,7 @@ export function createApiRouter(
         const fullText = user.signature
           ? `${textBody}\n\n--\n${user.signature}`
           : textBody;
-        const htmlBody = plainTextToHtml(fullText);
+        const htmlBody = formatComposedTextToHtml(fullText);
 
         const files = (req.files as Express.Multer.File[] | undefined) || [];
         const attachments: IncomingAttachment[] = files.map((f) => ({
@@ -1199,7 +1282,7 @@ export function createApiRouter(
 
       const id = uuidv4();
       const slug = `${slugify(title)}-${id.slice(0, 5)}`;
-      const html = plainTextToHtml(rawBody);
+      const html = formatComposedTextToHtml(rawBody);
       const sanitized = sanitizeEmailHtml(html, rawBody);
 
       const created = await db.query(

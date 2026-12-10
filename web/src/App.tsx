@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api } from './api';
 import type {
+  AttachmentItem,
   ScreenerItem,
   SenderStatus,
   Summary,
@@ -14,7 +15,7 @@ import { TopNav } from './components/TopNav';
 import { ScreenerView } from './components/ScreenerView';
 import { ThreadListView } from './components/ThreadListView';
 import { ThreadDetailView } from './components/ThreadDetailView';
-import { FloatingStacks } from './components/FloatingStacks';
+import { PaperStacksDock } from './components/PaperStacksDock';
 import { FocusReplyView } from './components/FocusReplyView';
 import { FilesView } from './components/FilesView';
 import { ClipsView } from './components/ClipsView';
@@ -23,6 +24,10 @@ import { SendersView } from './components/SendersView';
 import { SettingsView } from './components/SettingsView';
 import { ComposeModal } from './components/ComposeModal';
 import { MergeModal } from './components/MergeModal';
+import { CommandPalette } from './components/CommandPalette';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { FilePreviewModal } from './components/FilePreviewModal';
+import { SelectionClipPopover } from './components/SelectionClipPopover';
 
 const EMPTY_SUMMARY: Summary = {
   screenerPending: 0,
@@ -32,8 +37,18 @@ const EMPTY_SUMMARY: Summary = {
   paperTrailTotal: 0,
   replyLaterCount: 0,
   setAsideCount: 0,
+  bubbleUpScheduledCount: 0,
+  bubbledUpCount: 0,
   spyPixelsBlockedTotal: 0,
 };
+
+interface ToastState {
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+}
 
 export const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
@@ -41,12 +56,10 @@ export const App: React.FC = () => {
   const [oidcInfo, setOidcInfo] = useState({ enabled: false, providerName: 'Cloudron' });
   const [demoMode, setDemoMode] = useState(false);
 
-  // Login form state (for non-OIDC production auth)
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [loginError, setLoginError] = useState('');
 
-  // App state
   const [view, setView] = useState<ViewMode>('imbox');
   const [summary, setSummary] = useState<Summary>(EMPTY_SUMMARY);
   const [screenerItems, setScreenerItems] = useState<ScreenerItem[]>([]);
@@ -59,16 +72,39 @@ export const App: React.FC = () => {
 
   const [composeOpen, setComposeOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [previewFile, setPreviewFile] = useState<AttachmentItem | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const pendingSendTimer = useRef<number | null>(null);
+  const pendingSendCommitRef = useRef<(() => Promise<void>) | null>(null);
+  const gPressedAt = useRef<number>(0);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
-  }, []);
+  const showToast = useCallback(
+    (
+      message: string,
+      opts?: {
+        actionLabel?: string;
+        onAction?: () => void;
+        secondaryLabel?: string;
+        onSecondary?: () => void;
+        durationMs?: number;
+      }
+    ) => {
+      setToast({
+        message,
+        actionLabel: opts?.actionLabel,
+        onAction: opts?.onAction,
+        secondaryLabel: opts?.secondaryLabel,
+        onSecondary: opts?.onSecondary,
+      });
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+      toastTimer.current = window.setTimeout(() => setToast(null), opts?.durationMs ?? 3600);
+    },
+    []
+  );
 
   const bootstrap = useCallback(async () => {
     try {
@@ -96,7 +132,6 @@ export const App: React.FC = () => {
     void bootstrap();
   }, [bootstrap]);
 
-  // Sync theme attribute
   useEffect(() => {
     if (user?.theme) {
       document.documentElement.dataset.theme = user.theme;
@@ -125,6 +160,9 @@ export const App: React.FC = () => {
       view === 'imbox' ||
       view === 'feed' ||
       view === 'paper_trail' ||
+      view === 'bubble_up' ||
+      view === 'reply_later' ||
+      view === 'set_aside' ||
       view === 'everything' ||
       view === 'sent' ||
       view === 'ignored'
@@ -153,14 +191,23 @@ export const App: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [view, activeThreadId]);
 
-  // Keyboard shortcuts
+  // Global keyboard shortcuts (1-6, g+s, Cmd/Ctrl+K, /, ?, c, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+
       const tag = (e.target as HTMLElement)?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
       if (e.key === 'Escape') {
-        if (composeOpen) setComposeOpen(false);
+        if (previewFile) setPreviewFile(null);
+        else if (paletteOpen) setPaletteOpen(false);
+        else if (shortcutsOpen) setShortcutsOpen(false);
+        else if (composeOpen) setComposeOpen(false);
         else if (mergeOpen) setMergeOpen(false);
         else if (activeThreadId) {
           setActiveThreadId(null);
@@ -171,29 +218,57 @@ export const App: React.FC = () => {
 
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
 
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((s) => !s);
+        return;
+      }
+
+      if (e.key === '/') {
+        e.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
+
       if (e.key === 'c' || e.key === 'C') {
         e.preventDefault();
         setComposeOpen(true);
-      } else if (e.key === '/') {
+        return;
+      }
+
+      if (e.key === 'g' || e.key === 'G') {
+        gPressedAt.current = Date.now();
+        return;
+      }
+
+      if ((e.key === 's' || e.key === 'S') && Date.now() - gPressedAt.current < 900) {
         e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (e.key === '1') {
-        setActiveThreadId(null);
-        setView('imbox');
-      } else if (e.key === '2') {
-        setActiveThreadId(null);
-        setView('feed');
-      } else if (e.key === '3') {
-        setActiveThreadId(null);
-        setView('paper_trail');
-      } else if (e.key === '4') {
+        gPressedAt.current = 0;
         setActiveThreadId(null);
         setView('screener');
+        return;
+      }
+
+      // Skip number navigation while inside The Screener so numeric shortcuts don't leave it accidentally
+      if (view === 'screener') return;
+
+      const numMap: Record<string, ViewMode> = {
+        '1': 'imbox',
+        '2': 'feed',
+        '3': 'paper_trail',
+        '4': 'reply_later',
+        '5': 'set_aside',
+        '6': 'bubble_up',
+      };
+      if (numMap[e.key]) {
+        e.preventDefault();
+        setActiveThreadId(null);
+        setView(numMap[e.key]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [composeOpen, mergeOpen, activeThreadId]);
+  }, [composeOpen, mergeOpen, paletteOpen, shortcutsOpen, previewFile, activeThreadId, view]);
 
   const handleOpenThread = async (threadId: string) => {
     setActiveThreadId(threadId);
@@ -214,7 +289,15 @@ export const App: React.FC = () => {
       blocked: 'Absender blockiert',
       pending: 'Zurück im Screener',
     };
-    showToast(labels[decision]);
+    showToast(labels[decision], {
+      actionLabel: decision !== 'pending' ? 'Rückgängig' : undefined,
+      onAction: async () => {
+        await api.decideSender(senderId, 'pending');
+        setToast(null);
+        await refreshCurrentView();
+      },
+      durationMs: 4500,
+    });
     await refreshCurrentView();
   };
 
@@ -227,6 +310,95 @@ export const App: React.FC = () => {
     if (toastMsg) showToast(toastMsg);
     await refreshCurrentView();
   };
+
+  const handleBulkPatch = async (
+    threadIds: string[],
+    patch: Record<string, unknown>,
+    toastMsg?: string
+  ) => {
+    await api.bulkPatchThreads(threadIds, patch);
+    if (toastMsg) showToast(`${toastMsg} (${threadIds.length})`);
+    await refreshCurrentView();
+  };
+
+  const handleMergeTwo = async (targetId: string, sourceId: string) => {
+    await api.mergeThread(targetId, sourceId);
+    showToast('2 Threads zusammengeführt');
+    await refreshCurrentView();
+  };
+
+  // Undo Send: 3.5s grace window with instant "Rückgängig" and "Jetzt senden"
+  const handleQueueSend = useCallback(
+    (
+      payload: {
+        to: string;
+        cc?: string;
+        subject: string;
+        body: string;
+        threadId?: string;
+        inReplyTo?: string;
+        clearReplyLater?: boolean;
+        files?: File[];
+      },
+      successMsg: string
+    ) => {
+      // Flush any previous pending send immediately
+      if (pendingSendTimer.current && pendingSendCommitRef.current) {
+        window.clearTimeout(pendingSendTimer.current);
+        void pendingSendCommitRef.current();
+      }
+
+      const commit = async () => {
+        pendingSendTimer.current = null;
+        pendingSendCommitRef.current = null;
+        try {
+          const res = await api.sendMessage(payload);
+          showToast(res.warning || successMsg);
+          await refreshCurrentView();
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Fehler beim Senden');
+        }
+      };
+
+      pendingSendCommitRef.current = commit;
+      pendingSendTimer.current = window.setTimeout(() => {
+        void commit();
+      }, 3500);
+
+      showToast(`Sende an ${payload.to}…`, {
+        actionLabel: 'Rückgängig',
+        onAction: () => {
+          if (pendingSendTimer.current) {
+            window.clearTimeout(pendingSendTimer.current);
+            pendingSendTimer.current = null;
+            pendingSendCommitRef.current = null;
+          }
+          if (!payload.threadId) {
+            localStorage.setItem(
+              'hoi_compose_draft_v1',
+              JSON.stringify({
+                to: payload.to,
+                cc: payload.cc || '',
+                subject: payload.subject,
+                body: payload.body,
+              })
+            );
+            setComposeOpen(true);
+          }
+          showToast('Versand abgebrochen – Entwurf wiederhergestellt');
+        },
+        secondaryLabel: 'Jetzt senden',
+        onSecondary: () => {
+          if (pendingSendTimer.current) {
+            window.clearTimeout(pendingSendTimer.current);
+          }
+          void commit();
+        },
+        durationMs: 3600,
+      });
+    },
+    [refreshCurrentView, showToast]
+  );
 
   const handleToggleTheme = async () => {
     if (!user) return;
@@ -244,7 +416,7 @@ export const App: React.FC = () => {
 
   const handleSimulate = async (preset: 'new_person' | 'tracked_newsletter' | 'spam_cold') => {
     await api.simulateIncoming(preset);
-    showToast('Neue Test-E-Mail eingetroffen → wartet im Screener!');
+    showToast('Neue Test-E-Mail zugestellt → wartet im Screener');
     setActiveThreadId(null);
     setView('screener');
     await refreshCurrentView();
@@ -265,10 +437,10 @@ export const App: React.FC = () => {
     return (
       <div className="login-shell">
         <div style={{ textAlign: 'center' }}>
-          <div className="hoi-logo-mark" style={{ width: 48, height: 48, fontSize: 18, margin: '0 auto 12px' }}>
+          <div className="hoi-logo-mark" style={{ width: 44, height: 44, fontSize: 16, margin: '0 auto 12px' }}>
             HOI
           </div>
-          <div style={{ color: 'var(--ink-muted)', fontWeight: 600 }}>HOI wird geladen…</div>
+          <div style={{ color: 'var(--ink-3)', fontWeight: 500, fontSize: 14 }}>HOI wird geöffnet…</div>
         </div>
       </div>
     );
@@ -280,10 +452,10 @@ export const App: React.FC = () => {
         <div className="login-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 18 }}>
             <span className="hoi-logo-mark">HOI</span>
-            <span className="hoi-logo-text">HOI</span>
+            <span style={{ fontWeight: 800, fontSize: 19, letterSpacing: '-0.03em' }}>HOI</span>
           </div>
-          <h1 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 800 }}>Willkommen bei HOI</h1>
-          <p style={{ margin: '0 0 22px', color: 'var(--ink-secondary)', fontSize: 14 }}>
+          <h1 style={{ margin: '0 0 6px', fontSize: 21, fontWeight: 700 }}>Willkommen bei HOI</h1>
+          <p style={{ margin: '0 0 20px', color: 'var(--ink-2)', fontSize: 14 }}>
             Ruhige, selbst gehostete E-Mail für Cloudron.
           </p>
 
@@ -293,12 +465,12 @@ export const App: React.FC = () => {
               className="btn btn-primary"
               style={{ width: '100%', marginBottom: 16 }}
             >
-              <ShieldCheck size={16} /> Mit {oidcInfo.providerName} anmelden
+              <ShieldCheck size={15} /> Mit {oidcInfo.providerName} anmelden
             </a>
           )}
 
           <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {loginError && <div className="badge badge-coral">{loginError}</div>}
+            {loginError && <div className="badge badge-clay">{loginError}</div>}
             <div className="field">
               <label>E-Mail</label>
               <input
@@ -326,7 +498,29 @@ export const App: React.FC = () => {
     );
   }
 
-  const isWide = Boolean(activeThreadId) || view === 'focus_reply';
+  const isDark = user.theme === 'dark';
+
+  // Full-screen distraction-free Focus & Reply desk mode
+  if (view === 'focus_reply') {
+    return (
+      <>
+        <FocusReplyView
+          queue={replyLaterThreads}
+          user={user}
+          onExit={() => setView('imbox')}
+          onDoneOne={refreshStacksAndSummary}
+          onToast={(m) => showToast(m)}
+        />
+        {toast && (
+          <div className="toast" role="status">
+            <span>{toast.message}</span>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const isEditorial = !activeThreadId && view === 'feed';
 
   return (
     <>
@@ -342,106 +536,147 @@ export const App: React.FC = () => {
           setSearchQuery('');
           setView(v);
         }}
-        onSearchChange={(q) => {
-          setSearchQuery(q);
-          if (activeThreadId) {
-            setActiveThreadId(null);
-            setActiveDetail(null);
-          }
-        }}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onClearSearch={() => setSearchQuery('')}
         onCompose={() => setComposeOpen(true)}
         onToggleTheme={handleToggleTheme}
         onToggleLocale={handleToggleLocale}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onSimulate={handleSimulate}
-        searchInputRef={searchInputRef}
       />
 
-      <main className={`hoi-main ${isWide ? 'wide' : ''}`}>
+      <main className={`hoi-main ${isEditorial ? 'editorial' : ''}`}>
         {activeThreadId && activeDetail ? (
           <ThreadDetailView
             detail={activeDetail}
             user={user}
+            isDark={isDark}
             onBack={() => {
               setActiveThreadId(null);
               setActiveDetail(null);
             }}
             onRefresh={refreshCurrentView}
-            onToast={showToast}
+            onToast={(m) => showToast(m)}
+            onQueueSend={handleQueueSend}
             onOpenMerge={() => setMergeOpen(true)}
+            onPreviewFile={(f) => setPreviewFile(f)}
           />
         ) : view === 'screener' ? (
           <ScreenerView
             items={screenerItems}
             locale={user.locale}
+            isDark={isDark}
             onDecide={handleDecideSender}
             onOpenThread={handleOpenThread}
           />
-        ) : view === 'focus_reply' ? (
-          <FocusReplyView
-            queue={replyLaterThreads}
-            user={user}
-            onExit={() => setView('imbox')}
-            onDoneOne={refreshStacksAndSummary}
-            onToast={showToast}
-          />
         ) : view === 'files' ? (
-          <FilesView locale={user.locale} onOpenThread={handleOpenThread} />
+          <FilesView
+            locale={user.locale}
+            onOpenThread={handleOpenThread}
+            onPreviewFile={(f) => setPreviewFile(f)}
+          />
         ) : view === 'clips' ? (
           <ClipsView
             locale={user.locale}
             onOpenThread={handleOpenThread}
-            onToast={showToast}
+            onToast={(m) => showToast(m)}
           />
         ) : view === 'world' ? (
-          <WorldView locale={user.locale} onToast={showToast} />
+          <WorldView locale={user.locale} onToast={(m) => showToast(m)} />
         ) : view === 'senders' ? (
           <SendersView
             locale={user.locale}
+            isDark={isDark}
             onChanged={refreshStacksAndSummary}
-            onToast={showToast}
+            onToast={(m) => showToast(m)}
           />
         ) : view === 'settings' ? (
-          <SettingsView onUserUpdated={setUser} onToast={showToast} />
+          <SettingsView onUserUpdated={setUser} onToast={(m) => showToast(m)} />
         ) : (
           <ThreadListView
             view={view}
             threads={threads}
             summary={summary}
             locale={user.locale}
+            isDark={isDark}
             searchQuery={searchQuery}
             onOpenThread={handleOpenThread}
             onQuickPatch={handleQuickPatch}
+            onBulkPatch={handleBulkPatch}
+            onMergeTwo={handleMergeTwo}
+            onPreviewFile={(f) => setPreviewFile(f)}
+            onLaunchFocusReply={() => {
+              setActiveThreadId(null);
+              setView('focus_reply');
+            }}
+            onSelectView={(v) => {
+              setActiveThreadId(null);
+              setView(v);
+            }}
           />
         )}
       </main>
 
-      {view !== 'focus_reply' && (
-        <FloatingStacks
-          replyLaterThreads={replyLaterThreads}
-          setAsideThreads={setAsideThreads}
-          locale={user.locale}
-          onOpenThread={handleOpenThread}
-          onLaunchFocusReply={() => {
+      <PaperStacksDock
+        replyLaterThreads={replyLaterThreads}
+        setAsideThreads={setAsideThreads}
+        locale={user.locale}
+        onOpenThread={handleOpenThread}
+        onOpenFullStack={(stackView) => {
+          setActiveThreadId(null);
+          setView(stackView);
+        }}
+        onLaunchFocusReply={() => {
+          setActiveThreadId(null);
+          setView('focus_reply');
+        }}
+        onRemoveReplyLater={(id) =>
+          handleQuickPatch(id, { is_reply_later: false }, 'Aus „Später antworten“ entfernt')
+        }
+        onRemoveSetAside={(id) =>
+          handleQuickPatch(id, { is_set_aside: false }, 'Aus „Zurückgestellt“ entfernt')
+        }
+      />
+
+      <SelectionClipPopover onClipped={(m) => showToast(m)} />
+
+      {paletteOpen && (
+        <CommandPalette
+          user={user}
+          initialQuery={searchQuery}
+          onClose={() => setPaletteOpen(false)}
+          onNavigate={(v) => {
             setActiveThreadId(null);
-            setView('focus_reply');
+            setActiveDetail(null);
+            setSearchQuery('');
+            setView(v);
           }}
-          onRemoveReplyLater={(id) =>
-            handleQuickPatch(id, { is_reply_later: false }, 'Aus „Später antworten“ entfernt')
-          }
-          onRemoveSetAside={(id) =>
-            handleQuickPatch(id, { is_set_aside: false }, 'Aus „Zurückgestellt“ entfernt')
-          }
+          onOpenThread={handleOpenThread}
+          onCompose={() => setComposeOpen(true)}
+          onToggleTheme={handleToggleTheme}
+          onToggleLocale={handleToggleLocale}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onApplySearchFilter={(q) => {
+            setActiveThreadId(null);
+            setView('everything');
+            setSearchQuery(q);
+          }}
         />
+      )}
+
+      {shortcutsOpen && (
+        <ShortcutsModal locale={user.locale} onClose={() => setShortcutsOpen(false)} />
+      )}
+
+      {previewFile && (
+        <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
       )}
 
       {composeOpen && (
         <ComposeModal
           locale={user.locale}
           onClose={() => setComposeOpen(false)}
-          onSent={(msg) => {
-            showToast(msg);
-            void refreshCurrentView();
-          }}
+          onQueueSend={handleQueueSend}
         />
       )}
 
@@ -451,7 +686,7 @@ export const App: React.FC = () => {
           targetSubject={activeDetail.thread.subject}
           onClose={() => setMergeOpen(false)}
           onMerged={() => {
-            showToast('Threads zusammengeführt!');
+            showToast('Threads zusammengeführt');
             void refreshCurrentView();
           }}
         />
@@ -459,7 +694,17 @@ export const App: React.FC = () => {
 
       {toast && (
         <div className="toast" role="status">
-          {toast}
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button type="button" className="toast-action" onClick={toast.onAction}>
+              {toast.actionLabel}
+            </button>
+          )}
+          {toast.secondaryLabel && toast.onSecondary && (
+            <button type="button" className="toast-action" onClick={toast.onSecondary}>
+              {toast.secondaryLabel}
+            </button>
+          )}
         </div>
       )}
     </>

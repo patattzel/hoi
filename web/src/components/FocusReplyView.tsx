@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Send, SkipForward } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Paperclip, Send, SkipForward } from 'lucide-react';
 import type { ThreadDetailResponse, ThreadSummary, User } from '../types';
 import { api } from '../api';
-import { strings } from '../i18n';
+import { formatBytes, strings } from '../i18n';
 
 interface FocusReplyViewProps {
   queue: ThreadSummary[];
@@ -38,23 +38,31 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
 
   if (!current || queue.length === 0) {
     return (
-      <div className="empty-state">
-        <CheckCircle2 size={46} color="var(--emerald)" />
-        <h2>{user.locale === 'de' ? 'Alle Antworten erledigt!' : 'All replies done!'}</h2>
-        <p>
-          {user.locale === 'de'
-            ? 'Dein „Später antworten“-Stapel ist leer. Lehn dich zurück.'
-            : 'Your Reply Later stack is completely clear.'}
-        </p>
-        <button type="button" className="btn btn-primary" style={{ marginTop: 18 }} onClick={onExit}>
-          {t.back} → {t.imbox}
-        </button>
+      <div className="focus-desk">
+        <div className="focus-topbar">
+          <span className="hoi-logo-mark">HOI</span>
+          <button type="button" className="btn btn-sm" onClick={onExit}>
+            <ArrowLeft size={14} /> {t.back} → {t.imbox}
+          </button>
+        </div>
+        <div className="empty-state" style={{ maxWidth: 520, margin: '60px auto' }}>
+          <CheckCircle2 size={40} color="var(--sage)" />
+          <h2>{user.locale === 'de' ? 'Alle Antworten erledigt' : 'All replies done'}</h2>
+          <p>
+            {user.locale === 'de'
+              ? 'Dein „Später antworten“-Stapel ist komplett geleert.'
+              : 'Your Reply Later stack is completely clear.'}
+          </p>
+          <button type="button" className="btn btn-primary" style={{ marginTop: 18 }} onClick={onExit}>
+            {t.back} → {t.imbox}
+          </button>
+        </div>
       </div>
     );
   }
 
-  const handleSendAndNext = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendAndNext = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!replyText.trim() || !detail) return;
     setSending(true);
     try {
@@ -71,7 +79,7 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
         clearReplyLater: true,
       });
 
-      onToast(user.locale === 'de' ? 'Gesendet & abgehakt!' : 'Sent & cleared!');
+      onToast(user.locale === 'de' ? 'Gesendet & abgehakt' : 'Sent & cleared');
       onDoneOne();
       if (index >= queue.length - 1) {
         setIndex(0);
@@ -82,44 +90,44 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
   };
 
   return (
-    <div>
-      <div className="page-header">
-        <div className="page-title-wrap">
-          <h1>
-            {t.focusAndReply}{' '}
-            <span className="badge badge-coral">
-              {index + 1} / {queue.length}
-            </span>
-          </h1>
-          <p className="page-subtitle">
-            {user.locale === 'de'
-              ? 'Beantworte eine Nachricht nach der anderen – völlig ablenkungsfrei.'
-              : 'Work through your Reply Later stack one email at a time, distraction-free.'}
-          </p>
+    <div className="focus-desk">
+      <div className="focus-topbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <button type="button" className="btn btn-sm" onClick={onExit}>
+            <ArrowLeft size={14} /> Fokus beenden
+          </button>
+          <span style={{ fontWeight: 700, fontSize: 15 }}>{t.focusAndReply}</span>
+          <span className="badge badge-clay tabular-nums">
+            {index + 1} / {queue.length}
+          </span>
         </div>
 
-        <button type="button" className="btn" onClick={onExit}>
-          <ArrowLeft size={15} /> {t.back}
-        </button>
+        <span style={{ fontSize: 12.5, color: 'var(--ink-3)' }}>
+          <kbd>⌘</kbd>+<kbd>Enter</kbd> {t.sendAndNext}
+        </span>
       </div>
 
       <div className="focus-grid">
         <div className="focus-pane">
-          <div style={{ fontSize: 13, color: 'var(--ink-muted)', marginBottom: 4 }}>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginBottom: 4 }}>
             {current.primary_sender_name} · {current.primary_sender_email}
           </div>
-          <h2 style={{ margin: '0 0 14px', fontSize: 20, fontWeight: 800 }}>{current.subject}</h2>
-          <div style={{ overflowY: 'auto', maxHeight: 460 }}>
+          <h2 style={{ margin: '0 0 16px', fontSize: 20, fontWeight: 700, letterSpacing: '-0.015em' }}>
+            {current.subject}
+          </h2>
+          <div style={{ overflowY: 'auto', maxHeight: 500, flex: 1 }}>
             {detail?.messages.map((m) => (
               <div
                 key={m.id}
                 style={{
                   paddingBottom: 14,
                   marginBottom: 14,
-                  borderBottom: '1px solid var(--border)',
+                  borderBottom: '1px solid var(--hairline)',
                 }}
               >
-                <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>{m.from_name}</div>
+                <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--ink-2)', marginBottom: 6 }}>
+                  {m.from_name}
+                </div>
                 <div
                   className="message-body"
                   style={{ padding: 0 }}
@@ -127,27 +135,42 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
                 />
               </div>
             ))}
+            {detail && detail.attachments.length > 0 && (
+              <div className="paper-chips" style={{ marginTop: 8 }}>
+                {detail.attachments.map((att) => (
+                  <a key={att.id} href={`/api/files/${att.id}/download`} className="att-chip">
+                    <Paperclip size={12} /> {att.filename} ({formatBytes(att.size_bytes)})
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
         <form className="focus-pane" onSubmit={handleSendAndNext}>
-          <div style={{ fontWeight: 700, marginBottom: 10 }}>
+          <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 10 }}>
             Antwort an {current.primary_sender_name || current.primary_sender_email}
           </div>
           <textarea
             id="focus-reply-textarea"
             value={replyText}
             onChange={(e) => setReplyText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void handleSendAndNext();
+              }
+            }}
             placeholder={t.replyPlaceholder}
             style={{
               flex: 1,
-              minHeight: 280,
+              minHeight: 300,
               padding: 14,
-              border: '1px solid var(--border-strong)',
-              borderRadius: 'var(--radius-md)',
-              background: 'var(--bg-canvas)',
+              border: '1px solid var(--hairline-strong)',
+              borderRadius: 'var(--r-md)',
+              background: 'var(--bg-desk)',
               fontSize: 15,
-              lineHeight: 1.6,
+              lineHeight: 1.62,
               resize: 'vertical',
               outline: 'none',
             }}
@@ -156,7 +179,7 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
             <button
               type="button"
-              className="btn"
+              className="btn btn-sm"
               onClick={() => setIndex((i) => (i + 1) % queue.length)}
             >
               <SkipForward size={14} /> {t.skip}
@@ -164,7 +187,7 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
             <button
               id="btn-focus-send"
               type="submit"
-              className="btn btn-primary"
+              className="btn btn-primary btn-sm"
               disabled={sending || !replyText.trim()}
             >
               <Send size={14} /> {t.sendAndNext}

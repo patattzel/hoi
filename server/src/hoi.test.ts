@@ -7,7 +7,11 @@ process.env.HOI_DEMO_MODE = 'true';
 import { getDb, resetDbForTests } from './db/client.js';
 import { runMigrations } from './db/schema.js';
 import { getOrCreateDefaultUser } from './services/auth.js';
-import { sanitizeEmailHtml, verifyProxySignature } from './services/sanitizer.js';
+import {
+  formatComposedTextToHtml,
+  sanitizeEmailHtml,
+  verifyProxySignature,
+} from './services/sanitizer.js';
 import { ingestEmail } from './services/ingestion.js';
 import { BubbleUpWorker } from './services/bubbleUpWorker.js';
 import { ImapSyncWorker } from './services/imapWorker.js';
@@ -160,8 +164,52 @@ test('End-to-end Screener, Threading, Merge, Bubble Up, and HOI World API flow',
     const rssXml = await rssRes.text();
     assert.ok(rssXml.includes('First Public Post via Email'));
     assert.ok(rssXml.includes('<rss version="2.0"'));
+
+    // Future Bubble Up hides thread from Imbox and surfaces in bubble_up box
+    await fetch(`${base}/api/threads/${first.threadId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        bubble_up_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      }),
+    });
+
+    const imboxWhileSnoozed = (await (
+      await fetch(`${base}/api/threads?box=imbox`, { headers: { Cookie: cookie } })
+    ).json()) as { threads: Array<{ id: string }> };
+    assert.equal(imboxWhileSnoozed.threads.some((t) => t.id === first.threadId), false);
+
+    const bubbleBox = (await (
+      await fetch(`${base}/api/threads?box=bubble_up`, { headers: { Cookie: cookie } })
+    ).json()) as { threads: Array<{ id: string }> };
+    assert.equal(bubbleBox.threads.some((t) => t.id === first.threadId), true);
+
+    // Bulk triage endpoint updates threads cleanly
+    const bulkRes = await fetch(`${base}/api/threads/bulk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        threadIds: [first.threadId],
+        patch: { is_set_aside: true, bubble_up_at: null },
+      }),
+    });
+    assert.equal(bulkRes.status, 200);
+    const bulkData = (await bulkRes.json()) as { ok: boolean; updated: number };
+    assert.equal(bulkData.ok, true);
+    assert.equal(bulkData.updated, 1);
   } finally {
     server.close();
     await db.close();
   }
 });
+
+test('formatComposedTextToHtml renders clean semantic email HTML with XSS safety', () => {
+  const html = formatComposedTextToHtml(
+    'Hallo **Pat**,\n\n> Zitat\n\n- Punkt `eins`\n- Punkt *zwei*\n\n--\nViele Grüße\nAda'
+  );
+  assert.ok(html.includes('<strong>Pat</strong>'));
+  assert.ok(html.includes('<blockquote>Zitat</blockquote>'));
+  assert.ok(html.includes('<ul><li>Punkt <code>eins</code></li><li>Punkt <em>zwei</em></li></ul>'));
+  assert.ok(html.includes('<div class="hoi-signature">--<br />Viele Grüße<br />Ada</div>'));
+});
+

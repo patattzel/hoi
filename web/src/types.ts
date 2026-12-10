@@ -4,6 +4,9 @@ export type ViewMode =
   | 'feed'
   | 'paper_trail'
   | 'screener'
+  | 'bubble_up'
+  | 'reply_later'
+  | 'set_aside'
   | 'everything'
   | 'sent'
   | 'ignored'
@@ -35,6 +38,8 @@ export interface Summary {
   paperTrailTotal: number;
   replyLaterCount: number;
   setAsideCount: number;
+  bubbleUpScheduledCount: number;
+  bubbledUpCount: number;
   spyPixelsBlockedTotal: number;
 }
 

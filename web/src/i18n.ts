@@ -6,44 +6,50 @@ export const strings = {
     imbox: 'Imbox',
     feed: 'The Feed',
     paperTrail: 'Paper Trail',
+    bubbleUpView: 'Wiedervorlage',
     everything: 'Alles',
     sent: 'Gesendet',
-    ignored: 'Ignoriert',
+    ignored: 'Stummgeschaltet',
     files: 'Dateien',
     clips: 'Clips',
     world: 'HOI World',
     senders: 'Absender',
     settings: 'Einstellungen',
     compose: 'Schreiben',
-    searchPlaceholder: 'Suchen… ( / )',
+    searchTrigger: 'Suchen…',
     newForYou: 'Neu für dich',
     previouslySeen: 'Bereits gesehen',
+    bubbledUpSection: 'Wieder vorgelegt',
     replyLater: 'Später antworten',
     setAside: 'Zurückgestellt',
     focusAndReply: 'Focus & Reply',
     bubbleUp: 'Bubble Up',
-    ignoreThread: 'Thread ignorieren',
-    unignoreThread: 'Nicht mehr ignorieren',
-    mergeThread: 'Threads zusammenführen',
+    ignoreThread: 'Stummschalten',
+    unignoreThread: 'Stummschaltung aufheben',
+    mergeThread: 'Zusammenführen',
     renameSubject: 'Betreff umbenennen',
-    privateNotes: 'Private Notizen',
-    clipIt: 'Clip It',
+    privateNotes: 'Private Notiz',
+    addNote: 'Private Notiz anheften',
+    clipIt: 'Clip speichern',
     markSeen: 'Als gesehen markieren',
     markUnseen: 'Als neu markieren',
     back: 'Zurück',
     spyPixelsBlocked: (n: number) =>
-      n === 1 ? '1 Spy-Pixel blockiert' : `${n} Spy-Pixel blockiert`,
-    screenerSubtitle: 'Du entscheidest, wer in dein Postfach darf. Neue Absender warten hier, bis du zustimmst.',
-    screenerEmptyTitle: 'Alles gescreent – totale Ruhe!',
-    screenerEmptySub: 'Keine neuen Absender warten auf deine Entscheidung. Du kannst oben jederzeit eine Test-Mail simulieren.',
+      n === 1 ? '1 Tracker blockiert' : `${n} Tracker blockiert`,
+    screenerSubtitle: 'Du entscheidest, wer dich erreichen darf. Neue Absender warten hier.',
+    screenerEmptyTitle: 'Alles geprüft',
+    screenerEmptySub: 'Keine neuen Absender warten auf deine Entscheidung.',
     allowImbox: 'Ja → Imbox',
     allowFeed: 'In The Feed',
     allowPaperTrail: 'Paper Trail',
-    blockSender: 'Nein, blockieren',
-    feedSubtitle: 'Newsletter & Updates – direkt aufgeklappt zum entspannten Durchlesen.',
-    paperTrailSubtitle: 'Rechnungen, Bestellbestätigungen und Belege – sauber chronologisch abgelegt.',
-    imboxSubtitle: 'Wichtige Nachrichten von echten Menschen, denen du grünes Licht gegeben hast.',
-    simulateMail: 'Test-Mail simulieren',
+    blockSender: 'Blockieren',
+    feedSubtitle: 'Newsletter & Updates, direkt zum Lesen aufgeklappt.',
+    paperTrailSubtitle: 'Rechnungen, Tickets und Belege in ruhiger zeitlicher Ordnung.',
+    imboxSubtitle: 'Nachrichten von Menschen, denen du zugestimmt hast.',
+    bubbleUpSubtitle: 'Zurückgestellte Threads, die zum gewählten Zeitpunkt wieder nach oben kommen.',
+    replyLaterSubtitle: 'Alle Mails, auf die du noch antworten möchtest.',
+    setAsideSubtitle: 'Infos und Codes, die du kurz griffbereit brauchst.',
+    simulateMail: 'Test-Mail empfangen',
     syncNow: 'IMAP synchronisieren',
     send: 'Senden',
     sendAndNext: 'Senden & Weiter',
@@ -51,54 +57,64 @@ export const strings = {
     cancel: 'Abbrechen',
     save: 'Speichern',
     delete: 'Löschen',
-    noThreads: 'Hier ist alles wunderbar ruhig.',
+    undo: 'Rückgängig',
+    sendNow: 'Jetzt senden',
+    noThreads: 'Hier liegt gerade nichts an.',
+    imboxAllCaughtUp: 'Alles gelesen für den Moment.',
     bubbledUpBadge: 'Wiedervorlage',
-    replyPlaceholder: 'Antwort schreiben…',
-    addNotePlaceholder: 'Private Notiz zu diesem Thread hinzufügen (nur für dich sichtbar)…',
+    replyPlaceholder: 'Deine Antwort…',
+    addNotePlaceholder: 'Notiz zu diesem Thread (nur für dich sichtbar)…',
+    shortcuts: 'Tastaturkürzel',
   },
   en: {
     screener: 'The Screener',
     imbox: 'Imbox',
     feed: 'The Feed',
     paperTrail: 'Paper Trail',
+    bubbleUpView: 'Bubble Up',
     everything: 'Everything',
     sent: 'Sent',
-    ignored: 'Ignored',
+    ignored: 'Muted',
     files: 'Files',
     clips: 'Clips',
     world: 'HOI World',
     senders: 'Senders',
     settings: 'Settings',
     compose: 'Write',
-    searchPlaceholder: 'Search… ( / )',
-    newForYou: 'New For You',
-    previouslySeen: 'Previously Seen',
+    searchTrigger: 'Search…',
+    newForYou: 'New for you',
+    previouslySeen: 'Previously seen',
+    bubbledUpSection: 'Bubbled up',
     replyLater: 'Reply Later',
     setAside: 'Set Aside',
     focusAndReply: 'Focus & Reply',
     bubbleUp: 'Bubble Up',
-    ignoreThread: 'Ignore thread',
-    unignoreThread: 'Stop ignoring',
+    ignoreThread: 'Mute thread',
+    unignoreThread: 'Unmute thread',
     mergeThread: 'Merge threads',
     renameSubject: 'Rename subject',
-    privateNotes: 'Private Notes',
-    clipIt: 'Clip It',
+    privateNotes: 'Private Note',
+    addNote: 'Pin private note',
+    clipIt: 'Save clip',
     markSeen: 'Mark as seen',
     markUnseen: 'Mark as new',
     back: 'Back',
     spyPixelsBlocked: (n: number) =>
-      n === 1 ? '1 spy pixel blocked' : `${n} spy pixels blocked`,
-    screenerSubtitle: 'You decide who reaches you. First-time senders wait here until you say yes.',
-    screenerEmptyTitle: 'All screened — total calm!',
-    screenerEmptySub: 'No new senders waiting. You can simulate a test email anytime from the top bar.',
+      n === 1 ? '1 tracker blocked' : `${n} trackers blocked`,
+    screenerSubtitle: 'You decide who reaches your Imbox. First-time senders wait here.',
+    screenerEmptyTitle: 'All caught up',
+    screenerEmptySub: 'No new senders are waiting for your decision.',
     allowImbox: 'Yes → Imbox',
-    allowFeed: 'Send to Feed',
+    allowFeed: 'The Feed',
     allowPaperTrail: 'Paper Trail',
-    blockSender: 'No, block',
-    feedSubtitle: 'Newsletters & updates — already opened for calm, effortless reading.',
-    paperTrailSubtitle: 'Receipts, invoices, and confirmations — neatly archived chronologically.',
-    imboxSubtitle: 'Important emails from real people you approved in The Screener.',
-    simulateMail: 'Simulate email',
+    blockSender: 'Block',
+    feedSubtitle: 'Newsletters and updates, opened for calm reading.',
+    paperTrailSubtitle: 'Receipts, confirmations, and records in quiet chronological order.',
+    imboxSubtitle: 'Messages from people you approved.',
+    bubbleUpSubtitle: 'Threads scheduled to return when the timing is right.',
+    replyLaterSubtitle: 'Messages queued for thoughtful replies.',
+    setAsideSubtitle: 'Details and codes kept close at hand.',
+    simulateMail: 'Receive test email',
     syncNow: 'Sync IMAP',
     send: 'Send',
     sendAndNext: 'Send & Next',
@@ -106,10 +122,14 @@ export const strings = {
     cancel: 'Cancel',
     save: 'Save',
     delete: 'Delete',
-    noThreads: 'Everything here is wonderfully calm.',
-    bubbledUpBadge: 'Bubbled Up',
+    undo: 'Undo',
+    sendNow: 'Send now',
+    noThreads: 'Nothing waiting here.',
+    imboxAllCaughtUp: 'All caught up for now.',
+    bubbledUpBadge: 'Bubbled up',
     replyPlaceholder: 'Write your reply…',
-    addNotePlaceholder: 'Add a private note to this thread (only visible to you)…',
+    addNotePlaceholder: 'Private note on this thread (only visible to you)…',
+    shortcuts: 'Keyboard shortcuts',
   },
 };
 
@@ -134,4 +154,44 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function estimateReadingMinutes(htmlOrText: string): number {
+  const text = htmlOrText
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const words = text ? text.split(' ').length : 0;
+  return Math.max(1, Math.round(words / 200));
+}
+
+const LIGHT_STAMPS = [
+  { bg: '#EAE7DF', fg: '#3E3A33', border: '#DDD7CA' }, // Warm Stone
+  { bg: '#E5EAEF', fg: '#2C3E55', border: '#D2DCE6' }, // Slate Mist
+  { bg: '#E4EBE4', fg: '#2D4433', border: '#CFE0CF' }, // Sage Wash
+  { bg: '#F2E7DC', fg: '#5C3B22', border: '#E4D2C1' }, // Clay Sand
+  { bg: '#ECE6EF', fg: '#443652', border: '#DDD3E3' }, // Soft Plum Gray
+  { bg: '#EFEBD9', fg: '#4F4524', border: '#DFD8BC' }, // Parchment Ochre
+];
+
+const DARK_STAMPS = [
+  { bg: '#2A2824', fg: '#D8D2C7', border: '#3B3832' },
+  { bg: '#232B34', fg: '#BDCEE0', border: '#323E4B' },
+  { bg: '#222D25', fg: '#B9D3BE', border: '#314136' },
+  { bg: '#302721', fg: '#E0C6B0', border: '#43362D' },
+  { bg: '#2A2530', fg: '#CFC4DB', border: '#3B3444' },
+  { bg: '#2E2A1E', fg: '#DED3AD', border: '#413C2A' },
+];
+
+export function getMonogramPalette(
+  key: string,
+  isDark = false
+): { bg: string; fg: string; border: string } {
+  let hash = 0;
+  const normalized = (key || 'hoi').toLowerCase();
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  const palette = isDark ? DARK_STAMPS : LIGHT_STAMPS;
+  return palette[hash % palette.length];
 }

@@ -43,7 +43,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <GitMerge size={18} /> Threads zusammenführen
+            <GitMerge size={17} /> Threads zusammenführen
           </h2>
           <button type="button" className="btn btn-icon btn-ghost" onClick={onClose}>
             <X size={16} />
@@ -51,12 +51,19 @@ export const MergeModal: React.FC<MergeModalProps> = ({
         </div>
 
         <div className="modal-body">
-          <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-secondary)' }}>
-            Wähle einen anderen Thread aus, dessen Nachrichten, Anhänge und Notizen in{' '}
-            <strong>„{targetSubject}“</strong> zusammengeführt werden sollen:
+          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-2)' }}>
+            Wähle einen weiteren Thread aus, dessen Nachrichten, Anhänge und Notizen in{' '}
+            <strong>„{targetSubject}“</strong> aufgenommen werden sollen:
           </p>
 
-          <div style={{ maxHeight: 300, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
+          <div
+            style={{
+              maxHeight: 300,
+              overflowY: 'auto',
+              border: '1px solid var(--hairline-strong)',
+              borderRadius: 'var(--r-md)',
+            }}
+          >
             {candidates.map((c) => (
               <label
                 key={c.id}
@@ -65,9 +72,9 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                   alignItems: 'center',
                   gap: 10,
                   padding: '10px 14px',
-                  borderBottom: '1px solid var(--border)',
+                  borderBottom: '1px solid var(--hairline)',
                   cursor: 'pointer',
-                  background: selectedId === c.id ? 'var(--brand-soft)' : undefined,
+                  background: selectedId === c.id ? 'var(--accent-soft)' : undefined,
                 }}
               >
                 <input
@@ -77,8 +84,8 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                   onChange={() => setSelectedId(c.id)}
                 />
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>{c.subject}</div>
-                  <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{c.subject}</div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
                     {c.primary_sender_name} · {c.message_count} Nachrichten
                   </div>
                 </div>
@@ -99,7 +106,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
               disabled={!selectedId || merging}
               onClick={handleMerge}
             >
-              <GitMerge size={14} /> Zusammenführen
+              <GitMerge size={13} /> Zusammenführen
             </button>
           </div>
         </div>

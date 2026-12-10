@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, RefreshCw, Server, Settings, ShieldCheck, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import type { SettingsResponse, User } from '../types';
 import { api } from '../api';
 
@@ -17,7 +17,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
   const [worldBio, setWorldBio] = useState('');
   const [syncing, setSyncing] = useState(false);
 
-  // Add IMAP/SMTP account form
   const [showAddAcc, setShowAddAcc] = useState(false);
   const [accForm, setAccForm] = useState({
     label: '',
@@ -57,7 +56,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
       world_bio: worldBio,
     });
     onUserUpdated(res.user);
-    onToast('Einstellungen gespeichert!');
+    onToast('Einstellungen gespeichert');
   };
 
   const handleSync = async () => {
@@ -91,7 +90,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
       smtp_user: '',
       smtp_pass: '',
     });
-    onToast('IMAP/SMTP-Postfach hinzugefügt!');
+    onToast('IMAP/SMTP-Postfach verbunden');
     load();
   };
 
@@ -102,44 +101,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
     <div>
       <div className="page-header">
         <div className="page-title-wrap">
-          <h1>
-            <Settings size={27} color="var(--brand)" />
-            Einstellungen & Cloudron
-          </h1>
+          <h1>Einstellungen & Cloudron</h1>
           <p className="page-subtitle">
-            Profil, Spy-Pixel-Schutz, Cloudron-Addons und verbundene IMAP/SMTP-Postfächer.
+            Profil, Spy-Pixel-Schutz, Cloudron-Addons und verbundene Postfächer.
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={handleSync} disabled={syncing}>
-          <RefreshCw size={14} /> {syncing ? 'Synchronisiere…' : 'IMAP jetzt abrufen'}
+          <RefreshCw size={13} /> {syncing ? 'Synchronisiere…' : 'IMAP abrufen'}
         </button>
       </div>
 
-      {/* Cloudron Addons Status */}
+      {/* Aligned 4-column Cloudron diagnostic tiles */}
       <div className="status-grid">
         <div className="status-tile">
           <div className="status-tile-label">Datenbank</div>
           <div className="status-tile-val">
             <span className="dot-green" />
-            {cr.databaseBackend === 'postgres' ? 'PostgreSQL (Cloudron)' : 'PGlite (Lokal)'}
+            {cr.databaseBackend === 'postgres' ? 'PostgreSQL' : 'PGlite (Lokal)'}
           </div>
         </div>
         <div className="status-tile">
-          <div className="status-tile-label">Cloudron recvmail (IMAP)</div>
+          <div className="status-tile-label">Cloudron recvmail</div>
           <div className="status-tile-val">
             <span className={cr.imapAddon.enabled ? 'dot-green' : 'dot-muted'} />
-            {cr.imapAddon.enabled ? cr.imapAddon.toAddress : 'Nicht konfiguriert (Lokal)'}
+            {cr.imapAddon.enabled ? cr.imapAddon.toAddress : 'Lokal inaktiv'}
           </div>
         </div>
         <div className="status-tile">
-          <div className="status-tile-label">Cloudron sendmail (SMTP)</div>
+          <div className="status-tile-label">Cloudron sendmail</div>
           <div className="status-tile-val">
             <span className={cr.smtpAddon.enabled ? 'dot-green' : 'dot-muted'} />
-            {cr.smtpAddon.enabled ? cr.smtpAddon.from : 'Lokal / Demo-Modus'}
+            {cr.smtpAddon.enabled ? cr.smtpAddon.from : 'Lokal / Demo'}
           </div>
         </div>
         <div className="status-tile">
-          <div className="status-tile-label">Cloudron OIDC SSO</div>
+          <div className="status-tile-label">Cloudron OIDC</div>
           <div className="status-tile-val">
             <span className={cr.oidcEnabled ? 'dot-green' : 'dot-muted'} />
             {cr.oidcEnabled ? 'Aktiv' : 'Lokale Sitzung'}
@@ -147,9 +143,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
         </div>
       </div>
 
-      {/* Profile & Privacy Settings */}
       <form className="sheet" style={{ padding: 22 }} onSubmit={handleSaveProfile}>
-        <h2 style={{ margin: '0 0 14px', fontSize: 17, fontWeight: 800 }}>
+        <h2 style={{ margin: '0 0 14px', fontSize: 16.5, fontWeight: 700 }}>
           Profil, Datenschutz & HOI World
         </h2>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
@@ -165,13 +160,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
               onChange={(e) => setSignature(e.target.value)}
             />
           </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 600 }}>
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 9,
+              cursor: 'pointer',
+              fontSize: 14,
+              fontWeight: 500,
+            }}
+          >
             <input
               type="checkbox"
               checked={spyBlocking}
               onChange={(e) => setSpyBlocking(e.target.checked)}
             />
-            <ShieldCheck size={16} color="var(--emerald)" />
+            <ShieldCheck size={15} color="var(--sage)" />
             Spy-Pixel-Blocker & Datenschutz-Image-Proxy für alle eingehenden E-Mails aktivieren
           </label>
           <div className="field">
@@ -183,32 +187,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
             <input value={worldBio} onChange={(e) => setWorldBio(e.target.value)} />
           </div>
           <div>
-            <button type="submit" className="btn btn-primary">
+            <button type="submit" className="btn btn-primary btn-sm">
               Speichern
             </button>
           </div>
         </div>
       </form>
 
-      {/* External IMAP/SMTP Accounts */}
-      <section className="sheet">
-        <div className="section-heading">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Server size={13} /> Zusätzliche IMAP/SMTP-Postfächer
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => setShowAddAcc((s) => !s)}
-          >
-            <Plus size={13} /> Postfach verbinden
-          </button>
-        </div>
+      <div className="imbox-top-bar" style={{ marginTop: 22 }}>
+        <span className="section-label">Zusätzliche IMAP/SMTP-Postfächer</span>
+        <button
+          type="button"
+          className="btn btn-xs"
+          onClick={() => setShowAddAcc((s) => !s)}
+        >
+          <Plus size={12} /> Postfach verbinden
+        </button>
+      </div>
 
+      <section className="sheet">
         {showAddAcc && (
           <form
             onSubmit={handleAddAccount}
-            style={{ padding: 20, borderBottom: '1px solid var(--border)', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}
+            style={{
+              padding: 20,
+              borderBottom: '1px solid var(--hairline)',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 12,
+            }}
           >
             <div className="field">
               <label>Bezeichnung</label>
@@ -306,15 +313,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
         )}
 
         {data.accounts.length === 0 ? (
-          <div style={{ padding: 20, color: 'var(--ink-muted)', fontSize: 14 }}>
-            Keine zusätzlichen externen Konten verbunden. Auf Cloudron nutzt HOI automatisch die Addons <code>recvmail</code> und <code>sendmail</code>.
+          <div style={{ padding: 20, color: 'var(--ink-3)', fontSize: 13.5 }}>
+            Keine zusätzlichen externen Konten verbunden. Auf Cloudron nutzt HOI automatisch die
+            Addons <code>recvmail</code> und <code>sendmail</code>.
           </div>
         ) : (
           data.accounts.map((acc) => (
             <div key={acc.id} className="paper-row" style={{ cursor: 'default' }}>
               <div>
-                <div style={{ fontWeight: 700 }}>{acc.label}</div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-muted)' }}>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>{acc.label}</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-3)' }}>
                   {acc.email_address} · IMAP {acc.imap_host}:{acc.imap_port}
                   {acc.last_error ? ` · Fehler: ${acc.last_error}` : ''}
                 </div>
@@ -327,7 +335,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
                   load();
                 }}
               >
-                <Trash2 size={14} />
+                <Trash2 size={13} />
               </button>
             </div>
           ))

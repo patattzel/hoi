@@ -178,6 +178,51 @@ export function plainTextToHtml(text: string): string {
     .join('\n');
 }
 
+function formatInlineMarkdown(escapedLine: string): string {
+  return escapedLine
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+    .replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    );
+}
+
+export function formatComposedTextToHtml(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '<p></p>';
+
+  const sigMatch = trimmed.match(/\n--\n([\s\S]+)$/);
+  const mainBody = sigMatch ? trimmed.slice(0, sigMatch.index).trim() : trimmed;
+  const sigText = sigMatch ? sigMatch[1].trim() : '';
+
+  const blocks = mainBody
+    .split(/\n{2,}/)
+    .map((block) => {
+      const lines = block.split('\n');
+      if (lines.every((l) => /^>\s?/.test(l))) {
+        const inner = lines
+          .map((l) => formatInlineMarkdown(escapeHtml(l.replace(/^>\s?/, ''))))
+          .join('<br />');
+        return `<blockquote>${inner}</blockquote>`;
+      }
+      if (lines.every((l) => /^[-*]\s+/.test(l))) {
+        const items = lines
+          .map((l) => `<li>${formatInlineMarkdown(escapeHtml(l.replace(/^[-*]\s+/, '')))}</li>`)
+          .join('');
+        return `<ul>${items}</ul>`;
+      }
+      const rendered = lines.map((l) => formatInlineMarkdown(escapeHtml(l))).join('<br />');
+      return `<p>${rendered}</p>`;
+    })
+    .join('\n');
+
+  if (!sigText) return blocks;
+  const sigHtml = escapeHtml(sigText).replace(/\n/g, '<br />');
+  return `${blocks}\n<div class="hoi-signature">--<br />${sigHtml}</div>`;
+}
+
 export function stripHtmlToSnippet(html: string, maxLen = 180): string {
   const text = sanitizeHtml(html, { allowedTags: [], allowedAttributes: {} })
     .replace(/\s+/g, ' ')

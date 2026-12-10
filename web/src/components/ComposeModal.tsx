@@ -1,56 +1,119 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Paperclip, Send, X } from 'lucide-react';
-import { api } from '../api';
 import { Locale, strings } from '../i18n';
 
 interface ComposeModalProps {
   locale: Locale;
   onClose: () => void;
-  onSent: (toastMsg: string) => void;
+  onQueueSend: (
+    payload: {
+      to: string;
+      cc?: string;
+      subject: string;
+      body: string;
+      files?: File[];
+    },
+    successMsg: string
+  ) => void;
 }
 
-export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onSent }) => {
-  const t = strings[locale];
-  const [to, setTo] = useState('');
-  const [cc, setCc] = useState('');
-  const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
+const DRAFT_KEY = 'hoi_compose_draft_v1';
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSending(true);
+export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onQueueSend }) => {
+  const t = strings[locale];
+  const saved = (() => {
     try {
-      const res = await api.sendMessage({ to, cc, subject, body, files });
-      const msg = res.worldPostId
-        ? 'Auf HOI World veröffentlicht!'
-        : res.warning || (locale === 'de' ? 'E-Mail gesendet!' : 'Email sent!');
-      onSent(msg);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Fehler beim Senden');
-    } finally {
-      setSending(false);
+      return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') as {
+        to?: string;
+        cc?: string;
+        subject?: string;
+        body?: string;
+      };
+    } catch {
+      return {};
     }
+  })();
+
+  const [to, setTo] = useState(saved.to || '');
+  const [cc, setCc] = useState(saved.cc || '');
+  const [subject, setSubject] = useState(saved.subject || '');
+  const [body, setBody] = useState(saved.body || '');
+  const [files, setFiles] = useState<File[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const bodyRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (to || cc || subject || body) {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ to, cc, subject, body }));
+    } else {
+      localStorage.removeItem(DRAFT_KEY);
+    }
+  }, [to, cc, subject, body]);
+
+  const wrapSelection = (before: string, after = '', placeholder = 'Text') => {
+    const ta = bodyRef.current;
+    if (!ta) return;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const selected = body.slice(start, end) || placeholder;
+    const next = body.slice(0, start) + before + selected + after + body.slice(end);
+    setBody(next);
+    window.setTimeout(() => {
+      ta.focus();
+      ta.setSelectionRange(start + before.length, start + before.length + selected.length);
+    }, 0);
+  };
+
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!to.trim() || !body.trim()) return;
+    const payload = {
+      to: to.trim(),
+      cc: cc.trim() || undefined,
+      subject: subject.trim() || '(Ohne Betreff)',
+      body,
+      files,
+    };
+    localStorage.removeItem(DRAFT_KEY);
+    onClose();
+    onQueueSend(
+      payload,
+      to.toLowerCase().startsWith('world@')
+        ? 'Auf HOI World veröffentlicht'
+        : locale === 'de'
+        ? 'E-Mail gesendet'
+        : 'Email sent'
+    );
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+      <form
+        className={`modal-card ${dragOver ? 'drag-over' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const dropped = Array.from(e.dataTransfer.files || []);
+          if (dropped.length) setFiles((prev) => [...prev, ...dropped]);
+        }}
+      >
         <div className="modal-header">
-          <h2>Neue E-Mail</h2>
+          <h2>{locale === 'de' ? 'Neue E-Mail' : 'New email'}</h2>
           <button type="button" className="btn btn-icon btn-ghost" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
         <div className="modal-body">
-          {error && <div className="badge badge-coral">{error}</div>}
           <div className="field">
-            <label>An (Tipp: world@hoi.local publiziert direkt auf HOI World!)</label>
+            <label>An (Tipp: world@hoi.local veröffentlicht auf HOI World)</label>
             <input
               id="compose-to"
               required
@@ -73,20 +136,64 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onS
             <input
               id="compose-subject"
               required
-              placeholder="Kurzer, klarer Betreff"
+              placeholder="Klarer, kurzer Betreff"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
             />
           </div>
           <div className="field">
             <label>Nachricht</label>
+            <div className="format-bar" style={{ marginBottom: 4 }}>
+              <button
+                type="button"
+                className="format-btn"
+                onClick={() => wrapSelection('**', '**', 'fett')}
+              >
+                <strong>Fett</strong>
+              </button>
+              <button
+                type="button"
+                className="format-btn"
+                onClick={() => wrapSelection('*', '*', 'kursiv')}
+              >
+                <em>Kursiv</em>
+              </button>
+              <button
+                type="button"
+                className="format-btn"
+                onClick={() => wrapSelection('> ', '', 'Zitat')}
+              >
+                Zitat
+              </button>
+              <button
+                type="button"
+                className="format-btn"
+                onClick={() => wrapSelection('`', '`', 'code')}
+              >
+                Code
+              </button>
+              <button
+                type="button"
+                className="format-btn"
+                onClick={() => wrapSelection('- ', '', 'Listenpunkt')}
+              >
+                Liste
+              </button>
+            </div>
             <textarea
+              ref={bodyRef}
               id="compose-body"
               rows={7}
               required
               placeholder="Schreib deine Nachricht…"
               value={body}
               onChange={(e) => setBody(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSubmit();
+                }
+              }}
             />
           </div>
           {files.length > 0 && (
@@ -101,16 +208,19 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onS
         </div>
 
         <div className="modal-footer">
-          <label className="btn btn-sm btn-ghost" style={{ cursor: 'pointer' }}>
-            <Paperclip size={14} /> Dateien anhängen
+          <label className="btn btn-xs btn-ghost" style={{ cursor: 'pointer' }}>
+            <Paperclip size={13} /> Dateien anhängen
             <input
               type="file"
               multiple
               hidden
-              onChange={(e) => setFiles(Array.from(e.target.files || []))}
+              onChange={(e) => setFiles((prev) => [...prev, ...Array.from(e.target.files || [])])}
             />
           </label>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+              <kbd>⌘</kbd>+<kbd>Enter</kbd>
+            </span>
             <button type="button" className="btn btn-sm" onClick={onClose}>
               {t.cancel}
             </button>
@@ -118,9 +228,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onS
               id="btn-compose-send"
               type="submit"
               className="btn btn-primary btn-sm"
-              disabled={sending}
+              disabled={!to.trim() || !body.trim()}
             >
-              <Send size={14} /> {t.send}
+              <Send size={13} /> {t.send}
             </button>
           </div>
         </div>

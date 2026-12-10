@@ -122,7 +122,7 @@ function loadConfig(): HoiConfig {
   const smtpPass = process.env.CLOUDRON_MAIL_SMTP_PASSWORD || process.env.SMTP_PASS || '';
   const smtpFrom = process.env.CLOUDRON_MAIL_FROM || process.env.SMTP_FROM || `hoi@${imapDomain}`;
   const smtpFromDisplayName =
-    process.env.CLOUDRON_MAIL_FROM_DISPLAY_NAME || process.env.SMTP_FROM_NAME || 'HOI';
+    process.env.CLOUDRON_MAIL_FROM_DISPLAY_NAME || process.env.SMTP_FROM_NAME || '';
   const smtpDomain = process.env.CLOUDRON_MAIL_DOMAIN || imapDomain;
 
   const oidcIssuer = process.env.CLOUDRON_OIDC_ISSUER || process.env.OIDC_ISSUER || '';
