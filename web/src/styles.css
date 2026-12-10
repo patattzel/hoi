@@ -42,9 +42,27 @@
   --note-border: #e8d482;
   --note-ink: #574411;
 
-  --shadow-paper: 0 1px 2px rgba(24, 23, 21, 0.04), 0 4px 14px -6px rgba(24, 23, 21, 0.06);
-  --shadow-popover: 0 10px 28px -6px rgba(24, 23, 21, 0.14), 0 2px 8px rgba(24, 23, 21, 0.06);
+  /* Fizzy Golden Ticket Foil */
+  --gold: #b8860b;
+  --gold-bright: #e5b73b;
+  --gold-ink: #6d4c05;
+  --gold-border: rgba(184, 134, 11, 0.42);
+  --gold-glow: rgba(229, 183, 59, 0.2);
+
+  /* Fizzy multi-layer crisp optical shadows & spring physics */
+  --shadow-paper:
+    0 0 0 1px rgba(24, 23, 21, 0.04),
+    0 2px 3px -1px rgba(24, 23, 21, 0.04),
+    0 6px 12px -4px rgba(24, 23, 21, 0.055),
+    0 12px 24px -10px rgba(24, 23, 21, 0.04);
+  --shadow-popover:
+    0 0 0 1px rgba(24, 23, 21, 0.06),
+    0 4px 8px -2px rgba(24, 23, 21, 0.08),
+    0 14px 32px -6px rgba(24, 23, 21, 0.16);
   --shadow-stack: 0 -2px 14px rgba(24, 23, 21, 0.08), 0 -1px 3px rgba(24, 23, 21, 0.05);
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-overshoot: cubic-bezier(0.25, 1.25, 0.5, 1);
 
   --r-sm: 6px;
   --r-md: 10px;
@@ -96,8 +114,19 @@
   --note-border: #4a3e20;
   --note-ink: #f2e1a8;
 
-  --shadow-paper: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px -6px rgba(0, 0, 0, 0.42);
-  --shadow-popover: 0 16px 36px rgba(0, 0, 0, 0.56);
+  --gold: #eab949;
+  --gold-bright: #f4cb66;
+  --gold-ink: #f6e0a2;
+  --gold-border: rgba(234, 185, 73, 0.42);
+  --gold-glow: rgba(234, 185, 73, 0.14);
+
+  --shadow-paper:
+    0 0 0 1px rgba(242, 239, 233, 0.05),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    0 8px 20px -6px rgba(0, 0, 0, 0.44);
+  --shadow-popover:
+    0 0 0 1px rgba(242, 239, 233, 0.1),
+    0 16px 38px rgba(0, 0, 0, 0.62);
   --shadow-stack: 0 -4px 18px rgba(0, 0, 0, 0.42);
 }
 
@@ -1640,16 +1669,433 @@ kbd {
 }
 
 /* ============================================================================
-   PHYSICAL BOTTOM-RIGHT PAPER STACKS DOCK
+   FIZZY-INSPIRED GOLDEN TICKET, TILTED STAMPS, STEPS CHECKLIST & REACTIONS
    ============================================================================ */
-.paper-stacks-dock {
+.btn-gold {
+  background: linear-gradient(60deg, rgba(229, 183, 59, 0.28), rgba(255, 246, 206, 0.52), rgba(229, 183, 59, 0.24));
+  border-color: var(--gold-border);
+  color: var(--gold-ink);
+}
+
+.btn-gold:hover {
+  background: linear-gradient(60deg, rgba(229, 183, 59, 0.38), rgba(255, 246, 206, 0.65), rgba(229, 183, 59, 0.34));
+  border-color: var(--gold);
+}
+
+[data-theme='dark'] .btn-gold {
+  background: linear-gradient(60deg, rgba(234, 185, 73, 0.22), rgba(234, 185, 73, 0.08), rgba(234, 185, 73, 0.24));
+  color: var(--gold-ink);
+}
+
+/* Fizzy-inspired tilted postal ink stamp */
+.hoi-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1.5px solid var(--gold-border);
+  color: var(--gold-ink);
+  background: rgba(229, 183, 59, 0.14);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1.35;
+  transform: rotate(-1.5deg);
+  flex-shrink: 0;
+}
+
+.hoi-stamp.stamp-ochre {
+  border-color: var(--stamp-border);
+  color: var(--stamp);
+  background: var(--stamp-bg);
+}
+
+/* Fizzy Golden Ticket 60-degree warm foil card sheen */
+.thread-row.golden {
+  background:
+    linear-gradient(
+      60deg,
+      rgba(229, 183, 59, 0.18) 0%,
+      rgba(229, 183, 59, 0.04) 38%,
+      rgba(255, 248, 214, 0.34) 55%,
+      rgba(229, 183, 59, 0.14) 100%
+    ),
+    var(--bg-paper);
+  box-shadow: inset 3px 0 0 var(--gold-bright), inset 0 0 0 1px var(--gold-border);
+}
+
+.thread-row.golden:hover {
+  background:
+    linear-gradient(
+      60deg,
+      rgba(229, 183, 59, 0.24) 0%,
+      rgba(229, 183, 59, 0.07) 40%,
+      rgba(255, 248, 214, 0.44) 58%,
+      rgba(229, 183, 59, 0.18) 100%
+    ),
+    var(--bg-paper);
+}
+
+[data-theme='dark'] .thread-row.golden {
+  background:
+    linear-gradient(
+      60deg,
+      rgba(234, 185, 73, 0.17) 0%,
+      rgba(234, 185, 73, 0.04) 44%,
+      rgba(255, 232, 163, 0.11) 60%,
+      rgba(234, 185, 73, 0.14) 100%
+    ),
+    var(--bg-paper);
+  box-shadow: inset 3px 0 0 var(--gold), inset 0 0 0 1px var(--gold-border);
+}
+
+.golden-detail-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--gold-border);
+  background: linear-gradient(
+    60deg,
+    rgba(229, 183, 59, 0.22) 0%,
+    rgba(229, 183, 59, 0.05) 45%,
+    rgba(255, 248, 214, 0.4) 60%,
+    rgba(229, 183, 59, 0.18) 100%
+  );
+  color: var(--gold-ink);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 2px 10px -4px var(--gold-glow);
+}
+
+[data-theme='dark'] .golden-detail-ribbon {
+  background: linear-gradient(
+    60deg,
+    rgba(234, 185, 73, 0.2) 0%,
+    rgba(234, 185, 73, 0.05) 45%,
+    rgba(255, 232, 163, 0.12) 60%,
+    rgba(234, 185, 73, 0.16) 100%
+  );
+}
+
+/* Steps progress pill inside ThreadListView row */
+.steps-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--bg-well);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.steps-pill.all-done {
+  background: var(--sage-bg);
+  border-color: var(--sage-border);
+  color: var(--sage);
+}
+
+/* Fizzy Steps Checklist Card inside ThreadDetailView */
+.steps-card {
+  background: var(--bg-paper);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-md);
+  padding: 12px 15px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-paper);
+}
+
+.steps-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.steps-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.steps-progress-track {
+  height: 3px;
+  width: 100%;
+  border-radius: var(--r-pill);
+  background: var(--bg-well);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.steps-progress-fill {
+  height: 100%;
+  background: var(--sage);
+  border-radius: var(--r-pill);
+  transition: width 0.26s var(--ease-out-expo);
+}
+
+.steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+
+.step-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: var(--r-sm);
+  transition: background-color 0.12s ease;
+}
+
+.step-row:hover {
+  background: var(--bg-hover);
+}
+
+.step-check-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--hairline-strong);
+  background: var(--bg-paper);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  color: transparent;
+  transition:
+    background-color 0.16s var(--ease-out-overshoot),
+    border-color 0.16s ease,
+    transform 0.16s var(--ease-out-overshoot);
+}
+
+.step-check-btn:hover {
+  border-color: var(--sage);
+}
+
+.step-check-btn.done {
+  background: var(--sage);
+  border-color: var(--sage);
+  color: #ffffff;
+  transform: scale(1.04);
+}
+
+.step-title {
+  flex: 1;
+  font-size: 13.5px;
+  color: var(--ink-1);
+  line-height: 1.4;
+}
+
+.step-row.done .step-title {
+  text-decoration: line-through;
+  color: var(--ink-3);
+}
+
+.step-delete-btn {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.step-row:hover .step-delete-btn {
+  opacity: 1;
+}
+
+.step-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--hairline);
+}
+
+.step-add-form input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--ink-1);
+  outline: none;
+  padding: 4px 0;
+}
+
+.step-add-form input::placeholder {
+  color: var(--ink-3);
+}
+
+/* Quiet Fizzy-style Message Reactions */
+.reaction-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  position: relative;
+}
+
+.reaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--bg-paper);
+  font-size: 13px;
+  cursor: pointer;
+  transition: transform 0.16s var(--ease-out-overshoot), border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.reaction-pill:hover {
+  transform: scale(1.06);
+  border-color: var(--accent);
+}
+
+.reaction-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.reaction-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 5px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--bg-paper);
+  box-shadow: var(--shadow-popover);
+  animation: popIn 0.14s var(--ease-out-overshoot);
+}
+
+.reaction-emoji-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  background: transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.14s var(--ease-out-overshoot), background-color 0.12s ease;
+}
+
+.reaction-emoji-btn:hover {
+  background: var(--bg-well);
+  transform: scale(1.18);
+}
+
+/* ============================================================================
+   FIZZY BOTTOM COMMAND BAR + DUAL CORNER TRAYS (bar.css + trays.css)
+   ============================================================================ */
+.fizzy-dock-shell {
   position: fixed;
-  right: 24px;
+  left: 0;
+  right: 0;
   bottom: 0;
   z-index: 45;
+  pointer-events: none;
   display: flex;
   align-items: flex-end;
-  gap: 14px;
+  justify-content: space-between;
+  padding: 0 20px;
+}
+
+.fizzy-tray-slot {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-end;
+  min-width: 160px;
+}
+
+.fizzy-tray-slot.left {
+  justify-content: flex-start;
+}
+
+.fizzy-tray-slot.right {
+  justify-content: flex-end;
+}
+
+.fizzy-bottom-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 38px;
+  padding: 0 6px;
+  margin-bottom: 10px;
+  border-radius: var(--r-pill);
+  background: var(--ink-1);
+  color: var(--bg-paper);
+  box-shadow: var(--shadow-popover);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+[data-theme='dark'] .fizzy-bottom-bar {
+  background: #23211d;
+  color: var(--ink-1);
+  border: 1px solid var(--hairline-strong);
+}
+
+.fizzy-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease;
+}
+
+.fizzy-bar-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.fizzy-bar-btn kbd {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  font-size: 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+}
+
+.fizzy-bar-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.16);
+  margin: 0 2px;
 }
 
 .stack-widget {
@@ -1672,7 +2118,7 @@ kbd {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  transition: transform 0.16s ease;
+  transition: transform 0.2s var(--ease-out-overshoot);
 }
 
 /* Tactile paper cards layered underneath */
@@ -1687,7 +2133,7 @@ kbd {
   background: var(--bg-paper);
   pointer-events: none;
   z-index: -1;
-  transition: transform 0.16s ease;
+  transition: transform 0.2s var(--ease-out-overshoot);
 }
 
 .stack-pile::before {
@@ -1741,7 +2187,12 @@ kbd {
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-popover);
   overflow: hidden;
-  animation: popIn 0.14s ease-out;
+  animation: popIn 0.16s var(--ease-out-overshoot);
+}
+
+.stack-drawer.align-left {
+  left: 0;
+  right: auto;
 }
 
 .stack-drawer-head {
@@ -1779,7 +2230,7 @@ kbd {
 .bulk-bar {
   position: fixed;
   left: 50%;
-  bottom: 24px;
+  bottom: 62px;
   transform: translateX(-50%);
   z-index: 65;
   display: flex;
@@ -1790,7 +2241,7 @@ kbd {
   background: var(--ink-1);
   color: var(--bg-paper);
   box-shadow: var(--shadow-popover);
-  animation: popIn 0.14s ease-out;
+  animation: popIn 0.16s var(--ease-out-overshoot);
 }
 
 .bulk-bar .btn-bulk {
@@ -1829,13 +2280,13 @@ kbd {
   font-weight: 600;
   box-shadow: var(--shadow-popover);
   cursor: pointer;
-  animation: popIn 0.1s ease-out;
+  animation: popIn 0.12s var(--ease-out-overshoot);
 }
 
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 24px;
+  bottom: 62px;
   transform: translateX(-50%);
   z-index: 100;
   background: var(--ink-1);
@@ -1848,7 +2299,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  animation: popIn 0.14s ease-out;
+  animation: popIn 0.16s var(--ease-out-overshoot);
 }
 
 .toast-action {
@@ -2219,6 +2670,10 @@ kbd {
   box-shadow: var(--shadow-popover);
 }
 
+.stack-pile:focus:not(:focus-visible) {
+  outline: none;
+}
+
 @media (max-width: 780px) {
   .hoi-nav-inner {
     height: auto;
@@ -2240,9 +2695,18 @@ kbd {
   .hoi-launcher-menu {
     width: calc(100vw - 24px);
   }
-  .paper-stacks-dock {
-    right: 12px;
-    gap: 8px;
+  .fizzy-dock-shell {
+    padding: 0 12px;
+  }
+  .fizzy-bottom-bar {
+    display: none;
+  }
+  .fizzy-tray-slot {
+    min-width: 0;
+  }
+  .bulk-bar,
+  .toast {
+    bottom: 50px;
   }
   .stack-pile {
     height: 36px;
@@ -2253,12 +2717,22 @@ kbd {
   .thread-row {
     padding: 12px 14px;
     gap: 10px;
+    align-items: flex-start;
+  }
+  .thread-top {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  .thread-sender {
+    max-width: 100%;
+    flex-shrink: 0;
   }
   .thread-row:not(.selected) .row-check-wrap {
     display: none;
   }
   .unseen-dot {
     left: 5px;
+    top: 22px;
   }
   .thread-right {
     min-width: 62px;

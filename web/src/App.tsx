@@ -636,6 +636,9 @@ export const App: React.FC = () => {
         onRemoveSetAside={(id) =>
           handleQuickPatch(id, { is_set_aside: false }, 'Aus „Zurückgestellt“ entfernt')
         }
+        onOpenPalette={() => setPaletteOpen(true)}
+        onCompose={() => setComposeOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
       <SelectionClipPopover onClipped={(m) => showToast(m)} />

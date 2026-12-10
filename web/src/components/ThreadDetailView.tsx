@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Award,
   BellRing,
   Check,
   ChevronDown,
@@ -10,18 +11,24 @@ import {
   FileText,
   GitMerge,
   Layers,
+  ListChecks,
   MoreHorizontal,
   Paperclip,
+  Plus,
   Scissors,
   Send,
   ShieldCheck,
+  SmilePlus,
   StickyNote,
   Trash2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { AttachmentItem, SenderStatus, ThreadDetailResponse, User } from '../types';
 import { formatBytes, formatRelativeTime, getMonogramPalette, strings } from '../i18n';
 import { api } from '../api';
+
+const REACTION_CHOICES = ['👍', '❤️', '🔥', '✅', '👀', '🎉'] as const;
 
 interface ThreadDetailViewProps {
   detail: ThreadDetailResponse;
@@ -58,7 +65,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   onPreviewFile,
 }) => {
   const t = strings[user.locale];
-  const { thread, messages, attachments, notes } = detail;
+  const { thread, messages, attachments, notes, steps = [] } = detail;
 
   const [renaming, setRenaming] = useState(false);
   const [subjectDraft, setSubjectDraft] = useState(thread.subject);
@@ -71,6 +78,10 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   const [noteOpen, setNoteOpen] = useState(notes.length > 0);
   const [noteInput, setNoteInput] = useState('');
 
+  const [stepsOpen, setStepsOpen] = useState(steps.length > 0);
+  const [stepInput, setStepInput] = useState('');
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+
   const draftKey = `hoi_reply_draft_${thread.id}`;
   const [replyBody, setReplyBody] = useState(() => localStorage.getItem(draftKey) || '');
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
@@ -78,14 +89,16 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
 
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const stepInputRef = useRef<HTMLInputElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setSubjectDraft(thread.subject);
     setNoteOpen(notes.length > 0);
+    setStepsOpen(steps.length > 0);
     setReplyBody(localStorage.getItem(`hoi_reply_draft_${thread.id}`) || '');
-  }, [thread.id, thread.subject, notes.length]);
+  }, [thread.id, thread.subject, notes.length, steps.length]);
 
   useEffect(() => {
     if (replyBody) localStorage.setItem(draftKey, replyBody);
@@ -101,7 +114,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
     return () => document.removeEventListener('mousedown', close);
   }, []);
 
-  // Thread shortcuts: r = reply, n = pin note, m = merge
+  // Thread shortcuts: r = reply, n = pin note, m = merge, t = Golden Ticket
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -118,11 +131,17 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         onOpenMerge();
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        void api.patchThread(thread.id, { is_golden: !thread.is_golden }).then(() => {
+          onToast(thread.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket);
+          onRefresh();
+        });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onOpenMerge]);
+  }, [onOpenMerge, thread.id, thread.is_golden, onRefresh, onToast, t.goldenTicket]);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -156,6 +175,30 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
 
   const handleDeleteNote = async (id: string) => {
     await api.deleteNote(id);
+    onRefresh();
+  };
+
+  const handleAddStep = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stepInput.trim()) return;
+    await api.addStep(thread.id, stepInput.trim());
+    setStepInput('');
+    onRefresh();
+  };
+
+  const handleToggleStep = async (stepId: string, completed: boolean) => {
+    await api.updateStep(stepId, { completed: !completed });
+    onRefresh();
+  };
+
+  const handleDeleteStep = async (stepId: string) => {
+    await api.deleteStep(stepId);
+    onRefresh();
+  };
+
+  const handleToggleReaction = async (messageId: string, emoji: string) => {
+    await api.toggleReaction(messageId, emoji);
+    setReactionPickerMsgId(null);
     onRefresh();
   };
 
@@ -241,6 +284,21 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
         </button>
 
         <div className="thread-detail-actions">
+          <button
+            id="btn-golden-ticket"
+            type="button"
+            className={`btn btn-sm ${thread.is_golden ? 'btn-gold' : ''}`}
+            title={`${t.goldenTicket} (T)`}
+            onClick={() =>
+              handlePatch(
+                { is_golden: !thread.is_golden },
+                thread.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket
+              )
+            }
+          >
+            <Award size={14} /> {t.goldenTicket}
+          </button>
+
           <button
             id="btn-reply-later"
             type="button"
@@ -373,6 +431,19 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                   className="dropdown-item"
                   onClick={() => {
                     setMoreOpen(false);
+                    setStepsOpen(true);
+                    window.setTimeout(() => stepInputRef.current?.focus(), 20);
+                  }}
+                >
+                  <span className="dropdown-item-left">
+                    <ListChecks size={14} /> {t.stepsTitle}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMoreOpen(false);
                     setNoteOpen(true);
                     window.setTimeout(() => noteTextareaRef.current?.focus(), 20);
                   }}
@@ -416,6 +487,29 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Fizzy Golden Ticket Ribbon when elevated */}
+      {thread.is_golden && (
+        <div className="golden-detail-ribbon">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span className="hoi-stamp">
+              <Award size={10} /> {t.goldenBadge}
+            </span>
+            <span>
+              {user.locale === 'de'
+                ? 'Goldenes Ticket – bleibt ganz oben in deiner Imbox.'
+                : 'Golden Ticket — elevated to the top of your Imbox.'}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="btn btn-xs btn-ghost"
+            onClick={() => handlePatch({ is_golden: false }, `${t.goldenTicket} entfernt`)}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
 
       {/* Subject Title & Inline Sender Rule */}
       <div className="thread-subject-header">
@@ -479,12 +573,26 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
               )}
 
               {thread.bubble_up_at && (
-                <span className="badge badge-stamp">
-                  <BellRing size={12} /> Wiedervorlage:{' '}
+                <span className="hoi-stamp stamp-ochre">
+                  <BellRing size={11} /> Wiedervorlage:{' '}
                   {new Date(thread.bubble_up_at).toLocaleString(
                     user.locale === 'de' ? 'de-DE' : 'en-US'
                   )}
                 </span>
+              )}
+
+              {!stepsOpen && (
+                <button
+                  id="btn-open-steps"
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => {
+                    setStepsOpen(true);
+                    window.setTimeout(() => stepInputRef.current?.focus(), 20);
+                  }}
+                >
+                  <ListChecks size={13} /> + {t.stepsTitle}
+                </button>
               )}
 
               {!noteOpen && (
@@ -504,6 +612,91 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Fizzy Steps Checklist Card */}
+      {stepsOpen && (
+        <section id="thread-steps-card" className="steps-card">
+          <div className="steps-card-head">
+            <span className="steps-card-title">
+              <ListChecks size={14} color="var(--sage)" />
+              <span>{t.stepsTitle}</span>
+              {steps.length > 0 && (
+                <span
+                  className={`steps-pill ${
+                    steps.filter((s) => s.completed).length === steps.length ? 'all-done' : ''
+                  }`}
+                >
+                  {steps.filter((s) => s.completed).length}/{steps.length}
+                </span>
+              )}
+            </span>
+            {steps.length === 0 && (
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => setStepsOpen(false)}
+              >
+                Schließen
+              </button>
+            )}
+          </div>
+
+          {steps.length > 0 && (
+            <>
+              <div className="steps-progress-track">
+                <div
+                  className="steps-progress-fill"
+                  style={{
+                    width: `${Math.round(
+                      (steps.filter((s) => s.completed).length / steps.length) * 100
+                    )}%`,
+                  }}
+                />
+              </div>
+              <div className="steps-list">
+                {steps.map((step) => (
+                  <div key={step.id} className={`step-row ${step.completed ? 'done' : ''}`}>
+                    <button
+                      type="button"
+                      className={`step-check-btn ${step.completed ? 'done' : ''}`}
+                      aria-label={step.title}
+                      onClick={() => handleToggleStep(step.id, step.completed)}
+                    >
+                      <Check size={11} strokeWidth={3} />
+                    </button>
+                    <span className="step-title">{step.title}</span>
+                    <button
+                      type="button"
+                      className="btn btn-icon btn-ghost step-delete-btn"
+                      title={t.delete}
+                      onClick={() => handleDeleteStep(step.id)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          <form className="step-add-form" onSubmit={handleAddStep}>
+            <Plus size={14} color="var(--ink-3)" />
+            <input
+              ref={stepInputRef}
+              id="input-add-step"
+              type="text"
+              placeholder={t.addStepPlaceholder}
+              value={stepInput}
+              onChange={(e) => setStepInput(e.target.value)}
+            />
+            {stepInput.trim() && (
+              <button id="btn-add-step" type="submit" className="btn btn-xs btn-primary">
+                {t.save}
+              </button>
+            )}
+          </form>
+        </section>
+      )}
 
       {/* Pinned Cream Sticky Note Slip directly below Subject (HEY signature) */}
       {noteOpen && (
@@ -577,6 +770,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
       {visibleMessages.map((msg) => {
         const msgAtts = attachments.filter((a) => a.message_id === msg.id);
         const blocked = msg.spy_pixels_blocked || [];
+        const reactions = Array.isArray(msg.reactions) ? msg.reactions : [];
         const initials = (msg.from_name || msg.from_email).slice(0, 2).toUpperCase();
         const stamp = getMonogramPalette(msg.from_email, isDark);
 
@@ -686,11 +880,43 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
             )}
 
             <div className="message-footer">
-              <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
-                {user.locale === 'de'
-                  ? 'Textstelle markieren für Direkt-Clip'
-                  : 'Highlight any text to clip it'}
-              </span>
+              <div className="reaction-strip">
+                {reactions.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className="reaction-pill active"
+                    title="Reaktion entfernen"
+                    onClick={() => handleToggleReaction(msg.id, emoji)}
+                  >
+                    <span>{emoji}</span>
+                  </button>
+                ))}
+                {reactionPickerMsgId === msg.id ? (
+                  <div className="reaction-picker">
+                    {REACTION_CHOICES.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        className="reaction-emoji-btn"
+                        onClick={() => handleToggleReaction(msg.id, emoji)}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    title={t.addReaction}
+                    onClick={() => setReactionPickerMsgId(msg.id)}
+                  >
+                    <SmilePlus size={13} /> {reactions.length === 0 ? t.addReaction : ''}
+                  </button>
+                )}
+              </div>
+
               <button
                 type="button"
                 className="btn btn-xs btn-ghost"

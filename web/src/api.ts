@@ -89,6 +89,7 @@ export const api = {
       is_reply_later: boolean;
       is_set_aside: boolean;
       is_ignored: boolean;
+      is_golden: boolean;
       bubble_up_at: string | null;
       bubbled_up: boolean;
       subject: string;
@@ -110,6 +111,27 @@ export const api = {
     request<{ ok: boolean }>(`/api/threads/${targetId}/merge`, {
       method: 'POST',
       body: JSON.stringify({ sourceThreadId }),
+    }),
+
+  addStep: (threadId: string, title: string) =>
+    request<{ step: import('./types').StepItem }>(`/api/threads/${threadId}/steps`, {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+
+  updateStep: (stepId: string, patch: { completed?: boolean; title?: string }) =>
+    request<{ step: import('./types').StepItem }>(`/api/steps/${stepId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteStep: (stepId: string) =>
+    request<{ ok: boolean }>(`/api/steps/${stepId}`, { method: 'DELETE' }),
+
+  toggleReaction: (messageId: string, emoji: string) =>
+    request<{ reactions: string[] }>(`/api/messages/${messageId}/reactions`, {
+      method: 'POST',
+      body: JSON.stringify({ emoji }),
     }),
 
   deleteThread: (id: string) =>

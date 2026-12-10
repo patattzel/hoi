@@ -99,6 +99,7 @@ export interface ThreadSummary {
   is_reply_later: boolean;
   is_set_aside: boolean;
   is_ignored: boolean;
+  is_golden?: boolean;
   bubble_up_at: string | null;
   bubbled_up: boolean;
   last_message_at: string;
@@ -112,6 +113,8 @@ export interface ThreadSummary {
   sender_status?: SenderStatus;
   sender_notes?: string;
   note_count?: number;
+  steps_total?: number;
+  steps_done?: number;
   latestMessage?: {
     id: string;
     html_sanitized: string;
@@ -139,6 +142,7 @@ export interface MessageItem {
   direction: 'inbound' | 'outbound';
   spy_pixels_blocked: BlockedPixel[];
   has_remote_images: boolean;
+  reactions?: string[];
   received_at: string;
 }
 
@@ -147,6 +151,14 @@ export interface NoteItem {
   content: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface StepItem {
+  id: string;
+  title: string;
+  completed: boolean;
+  position: number;
+  created_at: string;
 }
 
 export interface ClipItem {
@@ -167,6 +179,7 @@ export interface ThreadDetailResponse {
   attachments: AttachmentItem[];
   notes: NoteItem[];
   clips: ClipItem[];
+  steps: StepItem[];
 }
 
 export interface SenderItem {

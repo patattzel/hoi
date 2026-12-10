@@ -65,6 +65,12 @@ export const strings = {
     replyPlaceholder: 'Deine Antwort…',
     addNotePlaceholder: 'Notiz zu diesem Thread (nur für dich sichtbar)…',
     shortcuts: 'Tastaturkürzel',
+    goldenTicket: 'Goldenes Ticket',
+    goldenBadge: 'GOLDEN',
+    stepsTitle: 'Schritte',
+    addStepPlaceholder: 'Nächsten Schritt hinzufügen…',
+    addReaction: 'Reaktion',
+    bottomSearch: 'Suchen & Springen',
   },
   en: {
     screener: 'The Screener',
@@ -130,6 +136,12 @@ export const strings = {
     replyPlaceholder: 'Write your reply…',
     addNotePlaceholder: 'Private note on this thread (only visible to you)…',
     shortcuts: 'Keyboard shortcuts',
+    goldenTicket: 'Golden Ticket',
+    goldenBadge: 'GOLDEN',
+    stepsTitle: 'Steps',
+    addStepPlaceholder: 'Add next step…',
+    addReaction: 'React',
+    bottomSearch: 'Search & Jump',
   },
 };
 

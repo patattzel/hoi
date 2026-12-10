@@ -181,6 +181,25 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
     ]
   );
 
+  // Fizzy-inspired Golden Ticket & Steps checklist on Jonas's deployment thread
+  await db.query(`UPDATE threads SET is_golden = TRUE WHERE id = $1`, [kickoff.threadId]);
+  await db.query(`UPDATE messages SET reactions = $1::jsonb WHERE id = $2`, [
+    JSON.stringify(['👍']),
+    kickoff.messageId,
+  ]);
+  const seedSteps = [
+    { title: 'SPF, DKIM und DMARC in Cloudron geprüft', completed: true, position: 0 },
+    { title: 'Backup-Intervall auf täglich 03:00 Uhr stellen', completed: false, position: 1 },
+    { title: 'HOI World unter /world freischalten', completed: false, position: 2 },
+  ];
+  for (const st of seedSteps) {
+    await db.query(
+      `INSERT INTO thread_steps (id, user_id, thread_id, title, completed, position)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [uuidv4(), user.id, kickoff.threadId, st.title, st.completed, st.position]
+    );
+  }
+
   // Thread 2 in Imbox (New For You + in Reply Later stack)
   const mira = await ingestEmail(db, {
     userId: user.id,

@@ -511,7 +511,7 @@ export function createApiRouter(
 
       const orderBy =
         box === 'imbox'
-          ? 't.bubbled_up DESC, t.last_message_at DESC'
+          ? 't.is_golden DESC, t.bubbled_up DESC, t.last_message_at DESC'
           : box === 'bubble_up'
           ? 't.bubbled_up DESC, COALESCE(t.bubble_up_at, t.last_message_at) ASC'
           : 't.last_message_at DESC';
@@ -526,6 +526,7 @@ export function createApiRouter(
         is_reply_later: boolean;
         is_set_aside: boolean;
         is_ignored: boolean;
+        is_golden: boolean;
         bubble_up_at: string | null;
         bubbled_up: boolean;
         last_message_at: string;
@@ -537,14 +538,18 @@ export function createApiRouter(
         avatar_color: string | null;
         sender_id: string | null;
         note_count: number;
+        steps_total: number;
+        steps_done: number;
       }>(
         `SELECT t.id, t.subject, t.original_subject, t.snippet, t.box,
-                t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored,
+                t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored, t.is_golden,
                 t.bubble_up_at, t.bubbled_up, t.last_message_at, t.message_count,
                 t.has_attachments, t.spy_pixels_blocked_total,
                 t.primary_sender_email, t.primary_sender_name,
                 s.avatar_color, s.id AS sender_id,
-                (SELECT COUNT(*)::int FROM notes n WHERE n.thread_id = t.id) AS note_count
+                (SELECT COUNT(*)::int FROM notes n WHERE n.thread_id = t.id) AS note_count,
+                (SELECT COUNT(*)::int FROM thread_steps ts WHERE ts.thread_id = t.id) AS steps_total,
+                (SELECT COUNT(*)::int FROM thread_steps ts WHERE ts.thread_id = t.id AND ts.completed = TRUE) AS steps_done
          FROM threads t
          LEFT JOIN senders s ON s.user_id = t.user_id AND LOWER(s.email) = LOWER(t.primary_sender_email)
          WHERE ${conditions.join(' AND ')}
@@ -614,11 +619,11 @@ export function createApiRouter(
         return;
       }
 
-      const [messagesRes, attachmentsRes, notesRes, clipsRes] = await Promise.all([
+      const [messagesRes, attachmentsRes, notesRes, clipsRes, stepsRes] = await Promise.all([
         db.query(
           `SELECT id, thread_id, sender_id, rfc_message_id, in_reply_to, from_email, from_name,
                   to_addresses, cc_addresses, subject, html_sanitized, text_body, snippet,
-                  direction, spy_pixels_blocked, has_remote_images, received_at
+                  direction, spy_pixels_blocked, has_remote_images, reactions, received_at
            FROM messages
            WHERE thread_id = $1 AND user_id = $2
            ORDER BY received_at ASC`,
@@ -645,6 +650,13 @@ export function createApiRouter(
            ORDER BY created_at DESC`,
           [id, userId]
         ),
+        db.query(
+          `SELECT id, title, completed, position, created_at
+           FROM thread_steps
+           WHERE thread_id = $1 AND user_id = $2
+           ORDER BY position ASC, created_at ASC`,
+          [id, userId]
+        ),
       ]);
 
       res.json({
@@ -653,6 +665,7 @@ export function createApiRouter(
         attachments: attachmentsRes.rows,
         notes: notesRes.rows,
         clips: clipsRes.rows,
+        steps: stepsRes.rows,
       });
     } catch (err) {
       next(err);
@@ -680,6 +693,7 @@ export function createApiRouter(
       if (typeof body.is_reply_later === 'boolean') assign('is_reply_later', body.is_reply_later);
       if (typeof body.is_set_aside === 'boolean') assign('is_set_aside', body.is_set_aside);
       if (typeof body.is_ignored === 'boolean') assign('is_ignored', body.is_ignored);
+      if (typeof body.is_golden === 'boolean') assign('is_golden', body.is_golden);
       if (body.bubble_up_at !== undefined) {
         assign('bubble_up_at', body.bubble_up_at ? new Date(body.bubble_up_at).toISOString() : null);
         if (body.bubble_up_at) {
@@ -749,6 +763,7 @@ export function createApiRouter(
       if (typeof patch.is_reply_later === 'boolean') assign('is_reply_later', patch.is_reply_later);
       if (typeof patch.is_set_aside === 'boolean') assign('is_set_aside', patch.is_set_aside);
       if (typeof patch.is_ignored === 'boolean') assign('is_ignored', patch.is_ignored);
+      if (typeof patch.is_golden === 'boolean') assign('is_golden', patch.is_golden);
       if (typeof patch.box === 'string') assign('box', patch.box);
       if (patch.bubble_up_at !== undefined) {
         assign(
@@ -818,6 +833,10 @@ export function createApiRouter(
         `UPDATE clips SET thread_id = $1 WHERE thread_id = $2 AND user_id = $3`,
         [targetThreadId, sourceThreadId, userId]
       );
+      await db.query(
+        `UPDATE thread_steps SET thread_id = $1 WHERE thread_id = $2 AND user_id = $3`,
+        [targetThreadId, sourceThreadId, userId]
+      );
 
       // Recompute target thread stats
       await db.query(
@@ -834,6 +853,136 @@ export function createApiRouter(
       await db.query(`DELETE FROM threads WHERE id = $1 AND user_id = $2`, [sourceThreadId, userId]);
 
       res.json({ ok: true, targetThreadId });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // FIZZY STEPS (Lightweight action checklist inside any email thread)
+  // =========================================================================
+  router.post('/threads/:id/steps', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const threadId = req.params.id;
+      const title = String(req.body?.title || '').trim();
+      if (!title) {
+        res.status(400).json({ error: 'Schritt darf nicht leer sein' });
+        return;
+      }
+
+      const check = await db.query<{ id: string }>(
+        `SELECT id FROM threads WHERE id = $1 AND user_id = $2`,
+        [threadId, userId]
+      );
+      if (check.rows.length === 0) {
+        res.status(404).json({ error: 'Thread nicht gefunden' });
+        return;
+      }
+
+      const posRes = await db.query<{ next_pos: number }>(
+        `SELECT COALESCE(MAX(position), -1)::int + 1 AS next_pos FROM thread_steps WHERE thread_id = $1`,
+        [threadId]
+      );
+      const id = uuidv4();
+      const created = await db.query(
+        `INSERT INTO thread_steps (id, user_id, thread_id, title, completed, position)
+         VALUES ($1, $2, $3, $4, FALSE, $5)
+         RETURNING id, title, completed, position, created_at`,
+        [id, userId, threadId, title.slice(0, 240), posRes.rows[0]?.next_pos ?? 0]
+      );
+      res.status(201).json({ step: created.rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/steps/:stepId', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { stepId } = req.params;
+      const body = req.body || {};
+
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (typeof body.completed === 'boolean') {
+        params.push(body.completed);
+        sets.push(`completed = $${params.length}`);
+      }
+      if (typeof body.title === 'string' && body.title.trim()) {
+        params.push(body.title.trim().slice(0, 240));
+        sets.push(`title = $${params.length}`);
+      }
+      if (sets.length === 0) {
+        res.status(400).json({ error: 'Keine Änderungen angegeben' });
+        return;
+      }
+
+      params.push(stepId, userId);
+      const updated = await db.query(
+        `UPDATE thread_steps SET ${sets.join(', ')}
+         WHERE id = $${params.length - 1} AND user_id = $${params.length}
+         RETURNING id, title, completed, position, created_at`,
+        params
+      );
+      if (updated.rows.length === 0) {
+        res.status(404).json({ error: 'Schritt nicht gefunden' });
+        return;
+      }
+      res.json({ step: updated.rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/steps/:stepId', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      await db.query(`DELETE FROM thread_steps WHERE id = $1 AND user_id = $2`, [
+        req.params.stepId,
+        userId,
+      ]);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // MESSAGE REACTIONS (Quiet Fizzy-style personal markers on messages)
+  // =========================================================================
+  router.post('/messages/:id/reactions', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const messageId = req.params.id;
+      const emoji = String(req.body?.emoji || '').trim();
+      const allowed = new Set(['👍', '❤️', '🔥', '✅', '👀', '🎉']);
+      if (!emoji || !allowed.has(emoji)) {
+        res.status(400).json({ error: 'Ungültige Reaktion' });
+        return;
+      }
+
+      const existing = await db.query<{ reactions: unknown }>(
+        `SELECT reactions FROM messages WHERE id = $1 AND user_id = $2`,
+        [messageId, userId]
+      );
+      if (existing.rows.length === 0) {
+        res.status(404).json({ error: 'Nachricht nicht gefunden' });
+        return;
+      }
+
+      const current: string[] = Array.isArray(existing.rows[0].reactions)
+        ? (existing.rows[0].reactions as string[])
+        : [];
+      const nextReactions = current.includes(emoji)
+        ? current.filter((e) => e !== emoji)
+        : [...current, emoji];
+
+      await db.query(
+        `UPDATE messages SET reactions = $1::jsonb WHERE id = $2 AND user_id = $3`,
+        [JSON.stringify(nextReactions), messageId, userId]
+      );
+      res.json({ reactions: nextReactions });
     } catch (err) {
       next(err);
     }

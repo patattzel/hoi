@@ -190,13 +190,77 @@ test('End-to-end Screener, Threading, Merge, Bubble Up, and HOI World API flow',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({
         threadIds: [first.threadId],
-        patch: { is_set_aside: true, bubble_up_at: null },
+        patch: { is_set_aside: true, bubble_up_at: null, is_golden: true },
       }),
     });
     assert.equal(bulkRes.status, 200);
     const bulkData = (await bulkRes.json()) as { ok: boolean; updated: number };
     assert.equal(bulkData.ok, true);
     assert.equal(bulkData.updated, 1);
+
+    // Fizzy Steps CRUD inside thread
+    const stepCreateRes = await fetch(`${base}/api/threads/${first.threadId}/steps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Review Cloudron manifest' }),
+    });
+    assert.equal(stepCreateRes.status, 201);
+    const stepCreated = (await stepCreateRes.json()) as {
+      step: { id: string; title: string; completed: boolean };
+    };
+    assert.equal(stepCreated.step.completed, false);
+
+    const stepToggleRes = await fetch(`${base}/api/steps/${stepCreated.step.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ completed: true }),
+    });
+    assert.equal(stepToggleRes.status, 200);
+    const stepToggled = (await stepToggleRes.json()) as { step: { completed: boolean } };
+    assert.equal(stepToggled.step.completed, true);
+
+    // Verify steps counts and Golden Ticket appear in Imbox listing
+    const imboxGolden = (await (
+      await fetch(`${base}/api/threads?box=imbox`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      threads: Array<{ id: string; is_golden: boolean; steps_total: number; steps_done: number }>;
+    };
+    const goldenRow = imboxGolden.threads.find((t) => t.id === first.threadId);
+    assert.ok(goldenRow);
+    assert.equal(goldenRow.is_golden, true);
+    assert.equal(goldenRow.steps_total, 1);
+    assert.equal(goldenRow.steps_done, 1);
+
+    // Message Reactions toggle
+    const detailForMsg = (await (
+      await fetch(`${base}/api/threads/${first.threadId}`, { headers: { Cookie: cookie } })
+    ).json()) as { messages: Array<{ id: string }>; steps: Array<{ id: string }> };
+    assert.equal(detailForMsg.steps.length, 1);
+    const msgId = detailForMsg.messages[0].id;
+
+    const reactAdd = (await (
+      await fetch(`${base}/api/messages/${msgId}/reactions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ emoji: '🔥' }),
+      })
+    ).json()) as { reactions: string[] };
+    assert.deepEqual(reactAdd.reactions, ['🔥']);
+
+    const reactRemove = (await (
+      await fetch(`${base}/api/messages/${msgId}/reactions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ emoji: '🔥' }),
+      })
+    ).json()) as { reactions: string[] };
+    assert.deepEqual(reactRemove.reactions, []);
+
+    const stepDel = await fetch(`${base}/api/steps/${stepCreated.step.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(stepDel.status, 200);
   } finally {
     server.close();
     await db.close();

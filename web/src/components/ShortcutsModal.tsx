@@ -98,6 +98,10 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 <kbd>S</kbd>
               </div>
               <div className="shortcut-row">
+                <span>{de ? 'Goldenes Ticket' : 'Golden Ticket'}</span>
+                <kbd>T</kbd>
+              </div>
+              <div className="shortcut-row">
                 <span>{de ? 'Antworten / Notiz (im Thread)' : 'Reply / Note (in thread)'}</span>
                 <span>
                   <kbd>R</kbd> / <kbd>N</kbd>

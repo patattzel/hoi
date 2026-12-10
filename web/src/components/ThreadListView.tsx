@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   BellRing,
   BookOpen,
   Check,
@@ -8,6 +9,7 @@ import {
   FileText,
   GitMerge,
   Layers,
+  ListChecks,
   Paperclip,
   Play,
   Receipt,
@@ -72,7 +74,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     setSelectedIds([]);
   }, [view, searchQuery]);
 
-  // Keyboard navigation in list views (j/k, Enter, x, e, l, s)
+  // Keyboard navigation in list views (j/k, Enter, x, e, l, s, t)
   useEffect(() => {
     const listModes: ViewMode[] = [
       'imbox',
@@ -120,6 +122,14 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
         e.preventDefault();
         const th = threads[focusedIndex];
         onQuickPatch(th.id, { is_set_aside: !th.is_set_aside }, t.setAside);
+      } else if ((e.key === 't' || e.key === 'T') && focusedIndex >= 0 && threads[focusedIndex]) {
+        e.preventDefault();
+        const th = threads[focusedIndex];
+        onQuickPatch(
+          th.id,
+          { is_golden: !th.is_golden },
+          th.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket
+        );
       }
     };
 
@@ -485,12 +495,15 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
       .toUpperCase();
     const stamp = getMonogramPalette(thread.primary_sender_email, isDark);
 
+    const stepsTotal = thread.steps_total || 0;
+    const stepsDone = thread.steps_done || 0;
+
     return (
       <div
         key={thread.id}
         className={`thread-row ${thread.is_seen ? 'seen' : 'unseen'} ${
-          isFocused ? 'focused' : ''
-        } ${isSelected ? 'selected' : ''}`}
+          thread.is_golden ? 'golden' : ''
+        } ${isFocused ? 'focused' : ''} ${isSelected ? 'selected' : ''}`}
         onClick={() => onOpenThread(thread.id)}
       >
         {!thread.is_seen && <span className="unseen-dot" aria-hidden="true" />}
@@ -521,10 +534,24 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             <span className="thread-sender">
               {thread.primary_sender_name || thread.primary_sender_email}
             </span>
+            {thread.is_golden && (
+              <span className="hoi-stamp" title={t.goldenTicket}>
+                <Award size={10} /> {t.goldenBadge}
+              </span>
+            )}
             {thread.message_count > 1 && (
               <span className="thread-count-pill">({thread.message_count})</span>
             )}
             <span className="thread-markers">
+              {stepsTotal > 0 && (
+                <span
+                  className={`steps-pill ${stepsDone === stepsTotal ? 'all-done' : ''}`}
+                  title={`${t.stepsTitle}: ${stepsDone}/${stepsTotal}`}
+                >
+                  <ListChecks size={10} />
+                  {stepsDone}/{stepsTotal}
+                </span>
+              )}
               {thread.bubbled_up && (
                 <span className="marker-dot bubbled" title={t.bubbledUpBadge} />
               )}
@@ -554,6 +581,20 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
           <span className="thread-time">{formatRelativeTime(thread.last_message_at, locale)}</span>
 
           <div className="thread-hover-actions">
+            <button
+              type="button"
+              className="btn btn-icon btn-ghost"
+              title={`${t.goldenTicket} (T)`}
+              onClick={() =>
+                onQuickPatch(
+                  thread.id,
+                  { is_golden: !thread.is_golden },
+                  thread.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket
+                )
+              }
+            >
+              <Award size={14} color={thread.is_golden ? 'var(--gold)' : undefined} />
+            </button>
             <button
               type="button"
               className="btn btn-icon btn-ghost"
