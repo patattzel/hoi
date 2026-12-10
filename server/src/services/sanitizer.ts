@@ -1,0 +1,293 @@
+import crypto from 'node:crypto';
+import sanitizeHtml from 'sanitize-html';
+import { config } from '../config.js';
+
+export interface BlockedPixel {
+  url: string;
+  domain: string;
+  reason: string;
+}
+
+export interface SanitizeResult {
+  html: string;
+  textSnippet: string;
+  spyPixelsBlocked: BlockedPixel[];
+  hasRemoteImages: boolean;
+}
+
+/**
+ * Curated list of known email tracking / spy-pixel domains and path patterns.
+ */
+const TRACKER_DOMAINS: string[] = [
+  'track.hubspot.com',
+  't.sidekickopen',
+  'open.substack.com',
+  'eotrx.substackcdn.com',
+  'list-manage.com',
+  'mandrillapp.com',
+  'sendgrid.net',
+  'ct.sendgrid.net',
+  'u12345.ct.sendgrid.net',
+  'pixel.mailchimp.com',
+  'trk.klclick.com',
+  'trk.klclick1.com',
+  'trk.klclick2.com',
+  'trk.klclick3.com',
+  't.dripemail2.com',
+  'clicks.aweber.com',
+  'open.aweber.com',
+  'email.mg.',
+  'links.mixmax.com',
+  'app.mixmax.com',
+  'mailtrack.io',
+  't.yesware.com',
+  'pixel.app.returnpath.net',
+  'r.superhuman.com',
+  'mailfoogae.appspot.com',
+  'pixel.inbox.exacttarget.com',
+  'cl.exct.net',
+  'click.convertkit-mail',
+  'open.convertkit-mail',
+  'postmarkapp.com',
+  'pstmrk.it',
+  'track.customer.io',
+  'e.customeriomail.com',
+  'intercom-mail.com',
+  'via.intercom.io',
+  'cmail19.com',
+  'cmail20.com',
+  'createsend1.com',
+  'salesloft.com',
+  'outreach.io',
+  'go.pardot.com',
+  'mkto',
+  'emltrk.com',
+  'litmus.com',
+  'doubleclick.net',
+  'google-analytics.com',
+  'facebook.com/tr',
+  'px.ads.linkedin.com',
+  'analytics.twitter.com',
+  'beehiiv.com/o/',
+];
+
+const TRACKER_PATH_PATTERNS: RegExp[] = [
+  /\/(open|track|pixel|beacon|spy|wf\/open|o\/[a-z0-9_-]{12,})(\/|\?|\.gif|\.png|$)/i,
+  /\/(1x1|spacer|clear|transparent)\.(gif|png)/i,
+  /[?&](utm_medium=email|trackid|open_id|mc_eid|pixel|beacon)=/i,
+];
+
+export function signProxyUrl(rawUrl: string): string {
+  const sig = crypto
+    .createHmac('sha256', config.proxySecret)
+    .update(rawUrl)
+    .digest('hex')
+    .slice(0, 32);
+  return `/api/proxy/image?url=${encodeURIComponent(rawUrl)}&sig=${sig}`;
+}
+
+export function verifyProxySignature(rawUrl: string, sig: string): boolean {
+  const expected = crypto
+    .createHmac('sha256', config.proxySecret)
+    .update(rawUrl)
+    .digest('hex')
+    .slice(0, 32);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch {
+    return false;
+  }
+}
+
+function detectSpyPixel(
+  src: string,
+  attribs: Record<string, string>
+): BlockedPixel | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(src);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const full = src.toLowerCase();
+
+  // 1. Check explicit 0x0 / 1x1 dimensions
+  const widthAttr = attribs.width ? parseInt(attribs.width.replace(/[^0-9]/g, ''), 10) : NaN;
+  const heightAttr = attribs.height ? parseInt(attribs.height.replace(/[^0-9]/g, ''), 10) : NaN;
+  const style = (attribs.style || '').toLowerCase();
+  const hiddenByStyle =
+    /display\s*:\s*none/.test(style) ||
+    /visibility\s*:\s*hidden/.test(style) ||
+    /opacity\s*:\s*0(?:\.0+)?(?:\s|;|$)/.test(style) ||
+    /(?:width|height)\s*:\s*[01]px/.test(style);
+
+  if (
+    (!Number.isNaN(widthAttr) && widthAttr <= 1) ||
+    (!Number.isNaN(heightAttr) && heightAttr <= 1) ||
+    hiddenByStyle
+  ) {
+    return {
+      url: src,
+      domain: host,
+      reason: 'Hidden 1×1 tracking pixel',
+    };
+  }
+
+  // 2. Known spy-pixel tracker domains
+  for (const domainPattern of TRACKER_DOMAINS) {
+    if (host === domainPattern || host.endsWith(`.${domainPattern}`) || full.includes(domainPattern)) {
+      return {
+        url: src,
+        domain: host,
+        reason: `Known tracker domain (${domainPattern})`,
+      };
+    }
+  }
+
+  // 3. Suspicious open/beacon path patterns
+  for (const regex of TRACKER_PATH_PATTERNS) {
+    if (regex.test(parsed.pathname + parsed.search)) {
+      return {
+        url: src,
+        domain: host,
+        reason: 'Tracking beacon URL pattern',
+      };
+    }
+  }
+
+  return null;
+}
+
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function plainTextToHtml(text: string): string {
+  const escaped = escapeHtml(text.trim());
+  if (!escaped) return '<p></p>';
+  return escaped
+    .split(/\n{2,}/)
+    .map((para) => `<p>${para.replace(/\n/g, '<br />')}</p>`)
+    .join('\n');
+}
+
+export function stripHtmlToSnippet(html: string, maxLen = 180): string {
+  const text = sanitizeHtml(html, { allowedTags: [], allowedAttributes: {} })
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+export function sanitizeEmailHtml(
+  rawHtml: string | null | undefined,
+  fallbackText = '',
+  options: { blockSpyPixels?: boolean; proxyImages?: boolean } = {}
+): SanitizeResult {
+  const blockSpyPixels = options.blockSpyPixels !== false;
+  const proxyImages = options.proxyImages !== false;
+  const spyPixelsBlocked: BlockedPixel[] = [];
+  let hasRemoteImages = false;
+
+  const input = rawHtml && rawHtml.trim().length > 0 ? rawHtml : plainTextToHtml(fallbackText);
+
+  const cleaned = sanitizeHtml(input, {
+    allowedTags: sanitizeHtml.defaults.allowedTags.concat([
+      'img',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'figure',
+      'figcaption',
+      'hr',
+      'pre',
+      'code',
+      'span',
+      'div',
+      'section',
+      'article',
+      'header',
+      'footer',
+      'table',
+      'thead',
+      'tbody',
+      'tfoot',
+      'tr',
+      'th',
+      'td',
+      'details',
+      'summary',
+    ]),
+    allowedAttributes: {
+      a: ['href', 'name', 'target', 'rel', 'title'],
+      img: ['src', 'alt', 'title', 'width', 'height', 'data-hoi-proxied', 'data-hoi-original-src'],
+      '*': ['class', 'align', 'valign', 'colspan', 'rowspan'],
+    },
+    allowedSchemes: ['http', 'https', 'mailto', 'data', 'cid'],
+    allowedSchemesByTag: {
+      img: ['http', 'https', 'data', 'cid'],
+    },
+    disallowedTagsMode: 'discard',
+    transformTags: {
+      a: (tagName, attribs) => ({
+        tagName,
+        attribs: {
+          ...attribs,
+          target: '_blank',
+          rel: 'noopener noreferrer nofollow',
+        },
+      }),
+      img: (tagName, attribs) => {
+        const src = (attribs.src || '').trim();
+        if (!src) {
+          return { tagName: 'span', attribs: {} };
+        }
+
+        if (/^https?:\/\//i.test(src)) {
+          if (blockSpyPixels) {
+            const blocked = detectSpyPixel(src, attribs);
+            if (blocked) {
+              spyPixelsBlocked.push(blocked);
+              return { tagName: 'span', attribs: { 'data-hoi-blocked-pixel': blocked.domain } };
+            }
+          }
+
+          hasRemoteImages = true;
+          const proxiedSrc = proxyImages ? signProxyUrl(src) : src;
+          return {
+            tagName,
+            attribs: {
+              src: proxiedSrc,
+              alt: attribs.alt || '',
+              title: attribs.title || '',
+              'data-hoi-proxied': 'true',
+              'data-hoi-original-src': src,
+            },
+          };
+        }
+
+        return { tagName, attribs };
+      },
+    },
+    exclusiveFilter: (frame) => {
+      return frame.tag === 'span' && Boolean(frame.attribs['data-hoi-blocked-pixel']);
+    },
+  });
+
+  return {
+    html: cleaned,
+    textSnippet: stripHtmlToSnippet(cleaned || fallbackText),
+    spyPixelsBlocked,
+    hasRemoteImages,
+  };
+}

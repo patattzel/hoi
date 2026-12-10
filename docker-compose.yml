@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: hoi
+      POSTGRES_PASSWORD: hoi_local_password
+      POSTGRES_DB: hoi
+    volumes:
+      - hoi_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hoi -d hoi"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025" # Web UI to inspect sent test emails
+      - "1025:1025" # Local SMTP server
+
+  hoi:
+    build: .
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      APP_ORIGIN: http://localhost:3000
+      DATABASE_URL: postgres://hoi:hoi_local_password@postgres:5432/hoi
+      REDIS_URL: redis://redis:6379
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: hallo@hoi.local
+      SMTP_FROM_NAME: Pat
+      HOI_DEMO_MODE: "true"
+    volumes:
+      - hoi_data:/app/data
+
+volumes:
+  hoi_pgdata:
+  hoi_data:

@@ -1,0 +1,204 @@
+import { DbClient } from './client.js';
+
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  oidc_sub TEXT UNIQUE,
+  password_hash TEXT,
+  signature TEXT NOT NULL DEFAULT '',
+  locale TEXT NOT NULL DEFAULT 'de',
+  theme TEXT NOT NULL DEFAULT 'light',
+  spy_pixel_blocking BOOLEAN NOT NULL DEFAULT TRUE,
+  world_slug TEXT NOT NULL DEFAULT 'me',
+  world_title TEXT NOT NULL DEFAULT 'HOI World',
+  world_bio TEXT NOT NULL DEFAULT 'Gedanken, Notizen und Updates – direkt per E-Mail veröffentlicht.',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS mail_accounts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  email_address TEXT NOT NULL,
+  imap_host TEXT NOT NULL DEFAULT '',
+  imap_port INTEGER NOT NULL DEFAULT 993,
+  imap_secure BOOLEAN NOT NULL DEFAULT TRUE,
+  imap_user TEXT NOT NULL DEFAULT '',
+  imap_pass TEXT NOT NULL DEFAULT '',
+  smtp_host TEXT NOT NULL DEFAULT '',
+  smtp_port INTEGER NOT NULL DEFAULT 587,
+  smtp_secure BOOLEAN NOT NULL DEFAULT FALSE,
+  smtp_user TEXT NOT NULL DEFAULT '',
+  smtp_pass TEXT NOT NULL DEFAULT '',
+  is_cloudron_default BOOLEAN NOT NULL DEFAULT FALSE,
+  last_uid INTEGER NOT NULL DEFAULT 0,
+  last_synced_at TIMESTAMPTZ,
+  last_error TEXT,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS senders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  domain TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'imbox', 'feed', 'paper_trail', 'blocked')),
+  avatar_color TEXT NOT NULL DEFAULT '#2557D6',
+  notes TEXT NOT NULL DEFAULT '',
+  screened_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(user_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_senders_user_status ON senders(user_id, status);
+
+CREATE TABLE IF NOT EXISTS threads (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL DEFAULT '(Ohne Betreff)',
+  original_subject TEXT NOT NULL DEFAULT '(Ohne Betreff)',
+  snippet TEXT NOT NULL DEFAULT '',
+  box TEXT NOT NULL DEFAULT 'pending'
+    CHECK (box IN ('pending', 'imbox', 'feed', 'paper_trail', 'blocked', 'sent')),
+  is_seen BOOLEAN NOT NULL DEFAULT FALSE,
+  is_reply_later BOOLEAN NOT NULL DEFAULT FALSE,
+  is_set_aside BOOLEAN NOT NULL DEFAULT FALSE,
+  is_ignored BOOLEAN NOT NULL DEFAULT FALSE,
+  bubble_up_at TIMESTAMPTZ,
+  bubbled_up BOOLEAN NOT NULL DEFAULT FALSE,
+  last_message_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  message_count INTEGER NOT NULL DEFAULT 0,
+  has_attachments BOOLEAN NOT NULL DEFAULT FALSE,
+  spy_pixels_blocked_total INTEGER NOT NULL DEFAULT 0,
+  primary_sender_email TEXT NOT NULL DEFAULT '',
+  primary_sender_name TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_threads_user_box ON threads(user_id, box, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_threads_reply_later ON threads(user_id, is_reply_later) WHERE is_reply_later = TRUE;
+CREATE INDEX IF NOT EXISTS idx_threads_set_aside ON threads(user_id, is_set_aside) WHERE is_set_aside = TRUE;
+CREATE INDEX IF NOT EXISTS idx_threads_bubble_up ON threads(bubble_up_at) WHERE bubble_up_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  sender_id TEXT REFERENCES senders(id) ON DELETE SET NULL,
+  rfc_message_id TEXT,
+  in_reply_to TEXT,
+  references_header TEXT,
+  from_email TEXT NOT NULL,
+  from_name TEXT NOT NULL DEFAULT '',
+  to_addresses JSONB NOT NULL DEFAULT '[]'::jsonb,
+  cc_addresses JSONB NOT NULL DEFAULT '[]'::jsonb,
+  subject TEXT NOT NULL DEFAULT '(Ohne Betreff)',
+  html_raw TEXT,
+  html_sanitized TEXT NOT NULL DEFAULT '',
+  text_body TEXT NOT NULL DEFAULT '',
+  snippet TEXT NOT NULL DEFAULT '',
+  direction TEXT NOT NULL DEFAULT 'inbound' CHECK (direction IN ('inbound', 'outbound')),
+  spy_pixels_blocked JSONB NOT NULL DEFAULT '[]'::jsonb,
+  has_remote_images BOOLEAN NOT NULL DEFAULT FALSE,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, received_at ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_rfc_id ON messages(user_id, rfc_message_id);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  storage_path TEXT NOT NULL,
+  content_id TEXT,
+  is_inline BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_user ON attachments(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
+
+CREATE TABLE IF NOT EXISTS notes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+  sender_id TEXT REFERENCES senders(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_notes_thread ON notes(thread_id);
+CREATE INDEX IF NOT EXISTS idx_notes_sender ON notes(sender_id);
+
+CREATE TABLE IF NOT EXISTS clips (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+  message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+  sender_email TEXT NOT NULL DEFAULT '',
+  sender_name TEXT NOT NULL DEFAULT '',
+  thread_subject TEXT NOT NULL DEFAULT '',
+  quote_text TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_clips_user ON clips(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS world_posts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  content_html TEXT NOT NULL,
+  content_text TEXT NOT NULL DEFAULT '',
+  excerpt TEXT NOT NULL DEFAULT '',
+  published BOOLEAN NOT NULL DEFAULT TRUE,
+  published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  source_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_world_posts_published ON world_posts(published, published_at DESC);
+
+CREATE TABLE IF NOT EXISTS world_subscribers (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  confirmed BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(user_id, email)
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
+export async function runMigrations(db: DbClient): Promise<void> {
+  await db.exec(SCHEMA_SQL);
+}

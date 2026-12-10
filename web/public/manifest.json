@@ -1,0 +1,17 @@
+{
+  "name": "HOI — Ruhige E-Mail",
+  "short_name": "HOI",
+  "description": "Self-hosted calm email with The Screener, Imbox, The Feed, Paper Trail & Spy-Pixel Blocker.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#2557D6",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

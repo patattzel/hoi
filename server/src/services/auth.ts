@@ -1,0 +1,276 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { Request, Response, NextFunction } from 'express';
+import { v4 as uuidv4 } from 'uuid';
+import { DbClient } from '../db/client.js';
+import { config } from '../config.js';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  display_name: string;
+  signature: string;
+  locale: 'de' | 'en';
+  theme: 'light' | 'dark';
+  spy_pixel_blocking: boolean;
+  world_slug: string;
+  world_title: string;
+  world_bio: string;
+}
+
+export interface AuthedRequest extends Request {
+  user?: AuthUser;
+}
+
+const SESSION_COOKIE = 'hoi_session';
+const OIDC_STATE_COOKIE = 'hoi_oidc_state';
+
+function hashToken(raw: string): string {
+  return crypto
+    .createHmac('sha256', config.sessionSecret)
+    .update(raw)
+    .digest('hex');
+}
+
+export async function createSession(db: DbClient, userId: string, res: Response): Promise<void> {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
+
+  await db.query(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)`,
+    [uuidv4(), userId, tokenHash, expiresAt.toISOString()]
+  );
+
+  res.cookie(SESSION_COOKIE, rawToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: config.isProduction && config.appOrigin.startsWith('https://'),
+    expires: expiresAt,
+    path: '/',
+  });
+}
+
+export async function destroySession(db: DbClient, req: Request, res: Response): Promise<void> {
+  const rawToken = req.cookies?.[SESSION_COOKIE];
+  if (rawToken) {
+    await db.query(`DELETE FROM sessions WHERE token_hash = $1`, [hashToken(rawToken)]);
+  }
+  res.clearCookie(SESSION_COOKIE, { path: '/' });
+}
+
+export async function getOrCreateDefaultUser(db: DbClient): Promise<AuthUser> {
+  const existing = await db.query<AuthUser>(
+    `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+     FROM users ORDER BY created_at ASC LIMIT 1`
+  );
+  if (existing.rows.length > 0) {
+    return existing.rows[0];
+  }
+
+  const id = uuidv4();
+  const email = config.cloudron.smtp.from || 'hallo@hoi.local';
+  const displayName = config.cloudron.smtp.fromDisplayName || 'Pat';
+  const passwordHash = await bcrypt.hash('hoi-local-admin', 10);
+
+  await db.query(
+    `INSERT INTO users (id, email, display_name, password_hash, signature, locale, theme, world_slug, world_title, world_bio)
+     VALUES ($1, $2, $3, $4, $5, 'de', 'light', 'hoi', 'HOI World', 'Notizen & Updates – direkt aus meinem HOI-Postfach veröffentlicht.')`,
+    [id, email.toLowerCase(), displayName, passwordHash, `Viele Grüße\n${displayName}`]
+  );
+
+  const created = await db.query<AuthUser>(
+    `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+     FROM users WHERE id = $1`,
+    [id]
+  );
+  return created.rows[0];
+}
+
+export function createAuthMiddleware(db: DbClient) {
+  return async function requireAuth(
+    req: AuthedRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const rawToken = req.cookies?.[SESSION_COOKIE];
+      if (rawToken) {
+        const tokenHash = hashToken(rawToken);
+        const sessionRes = await db.query<AuthUser>(
+          `SELECT u.id, u.email, u.display_name, u.signature, u.locale, u.theme,
+                  u.spy_pixel_blocking, u.world_slug, u.world_title, u.world_bio
+           FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = $1 AND s.expires_at > NOW()
+           LIMIT 1`,
+          [tokenHash]
+        );
+        if (sessionRes.rows.length > 0) {
+          req.user = sessionRes.rows[0];
+          next();
+          return;
+        }
+      }
+
+      // In local / demo mode without OIDC, automatically sign in the local owner so the app works immediately
+      if (!config.cloudron.oidc.enabled && config.demoMode) {
+        const defaultUser = await getOrCreateDefaultUser(db);
+        await createSession(db, defaultUser.id, res);
+        req.user = defaultUser;
+        next();
+        return;
+      }
+
+      res.status(401).json({
+        error: 'Unauthorized',
+        oidcEnabled: config.cloudron.oidc.enabled,
+        providerName: config.cloudron.oidc.providerName,
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+interface OidcDiscovery {
+  authorization_endpoint: string;
+  token_endpoint: string;
+  userinfo_endpoint: string;
+}
+
+async function discoverOidc(): Promise<OidcDiscovery> {
+  if (
+    config.cloudron.oidc.authEndpoint &&
+    config.cloudron.oidc.tokenEndpoint &&
+    config.cloudron.oidc.profileEndpoint
+  ) {
+    return {
+      authorization_endpoint: config.cloudron.oidc.authEndpoint,
+      token_endpoint: config.cloudron.oidc.tokenEndpoint,
+      userinfo_endpoint: config.cloudron.oidc.profileEndpoint,
+    };
+  }
+  const res = await fetch(config.cloudron.oidc.discoveryUrl);
+  if (!res.ok) {
+    throw new Error(`OIDC discovery failed with ${res.status}`);
+  }
+  return (await res.json()) as OidcDiscovery;
+}
+
+export async function buildOidcLoginUrl(res: Response): Promise<string> {
+  const discovery = await discoverOidc();
+  const state = crypto.randomBytes(24).toString('hex');
+  res.cookie(OIDC_STATE_COOKIE, state, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: config.isProduction && config.appOrigin.startsWith('https://'),
+    maxAge: 10 * 60 * 1000,
+    path: '/',
+  });
+
+  const redirectUri = `${config.appOrigin}/api/auth/oidc/callback`;
+  const url = new URL(discovery.authorization_endpoint);
+  url.searchParams.set('client_id', config.cloudron.oidc.clientId);
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('scope', 'openid profile email');
+  url.searchParams.set('state', state);
+  return url.toString();
+}
+
+export async function handleOidcCallback(
+  db: DbClient,
+  req: Request,
+  res: Response
+): Promise<AuthUser> {
+  const code = String(req.query.code || '');
+  const state = String(req.query.state || '');
+  const expectedState = req.cookies?.[OIDC_STATE_COOKIE];
+
+  if (!code || !state || !expectedState || state !== expectedState) {
+    throw Object.assign(new Error('Invalid OIDC state or code'), { statusCode: 400 });
+  }
+  res.clearCookie(OIDC_STATE_COOKIE, { path: '/' });
+
+  const discovery = await discoverOidc();
+  const redirectUri = `${config.appOrigin}/api/auth/oidc/callback`;
+
+  const tokenRes = await fetch(discovery.token_endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: redirectUri,
+      client_id: config.cloudron.oidc.clientId,
+      client_secret: config.cloudron.oidc.clientSecret,
+    }),
+  });
+
+  if (!tokenRes.ok) {
+    throw Object.assign(new Error('OIDC token exchange failed'), { statusCode: 401 });
+  }
+  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenJson.access_token) {
+    throw Object.assign(new Error('Missing access_token from OIDC provider'), { statusCode: 401 });
+  }
+
+  const profileRes = await fetch(discovery.userinfo_endpoint, {
+    headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+  });
+  if (!profileRes.ok) {
+    throw Object.assign(new Error('OIDC userinfo request failed'), { statusCode: 401 });
+  }
+  const profile = (await profileRes.json()) as {
+    sub: string;
+    email?: string;
+    name?: string;
+    preferred_username?: string;
+  };
+
+  const email = (
+    profile.email ||
+    `${profile.preferred_username || profile.sub}@${config.cloudron.smtp.domain}`
+  ).toLowerCase();
+  const displayName = profile.name || profile.preferred_username || email.split('@')[0];
+
+  const existing = await db.query<AuthUser>(
+    `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+     FROM users WHERE oidc_sub = $1 OR email = $2 LIMIT 1`,
+    [profile.sub, email]
+  );
+
+  let user: AuthUser;
+  if (existing.rows.length > 0) {
+    user = existing.rows[0];
+    await db.query(
+      `UPDATE users SET oidc_sub = $1, display_name = $2, updated_at = NOW() WHERE id = $3`,
+      [profile.sub, displayName, user.id]
+    );
+  } else {
+    const id = uuidv4();
+    await db.query(
+      `INSERT INTO users (id, email, display_name, oidc_sub, signature, locale, theme, world_slug, world_title)
+       VALUES ($1, $2, $3, $4, $5, 'de', 'light', $6, $7)`,
+      [
+        id,
+        email,
+        displayName,
+        profile.sub,
+        `Viele Grüße\n${displayName}`,
+        profile.preferred_username || 'world',
+        `${displayName} — HOI World`,
+      ]
+    );
+    const created = await db.query<AuthUser>(
+      `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+       FROM users WHERE id = $1`,
+      [id]
+    );
+    user = created.rows[0];
+  }
+
+  await createSession(db, user.id, res);
+  return user;
+}

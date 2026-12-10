@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <rect width="256" height="256" rx="60" fill="#2557D6" />
+  <rect x="20" y="20" width="216" height="216" rx="44" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="4" />
+  <text
+    x="128"
+    y="158"
+    text-anchor="middle"
+    fill="#FAF8F5"
+    font-family="Plus Jakarta Sans, system-ui, -apple-system, sans-serif"
+    font-weight="800"
+    font-size="96"
+    letter-spacing="-4"
+  >HOI</text>
+  <circle cx="202" cy="58" r="16" fill="#F59E0B" />
+</svg>

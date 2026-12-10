@@ -1,0 +1,30 @@
+{
+  "id": "io.github.patattzel.hoi",
+  "title": "HOI",
+  "author": "patattzel",
+  "description": "HOI ist eine ruhige, selbst gehostete E-Mail-App inspiriert von HEY – mit The Screener, Imbox, The Feed, Paper Trail, Reply Later, Focus & Reply, Set Aside, Bubble Up, Spy-Pixel-Blocker, Private Notes, Clip It, globaler Dateien-Ansicht und HOI World.",
+  "tagline": "Ruhige, selbst gehostete E-Mail mit Screener & Spy-Pixel-Blocker",
+  "version": "1.0.0",
+  "manifestVersion": 2,
+  "healthCheckPath": "/api/health",
+  "httpPort": 3000,
+  "memoryLimit": 536870912,
+  "minBoxVersion": "8.0.0",
+  "website": "https://github.com/patattzel/hoi",
+  "contactEmail": "hoi@example.com",
+  "icon": "logo.png",
+  "tags": ["email", "webmail", "productivity", "privacy", "rss"],
+  "addons": {
+    "postgresql": {},
+    "redis": {},
+    "localstorage": {},
+    "recvmail": {},
+    "sendmail": {
+      "supportsDisplayName": true
+    },
+    "oidc": {
+      "loginRedirectUri": "/api/auth/oidc/callback",
+      "logoutRedirectUri": "/"
+    }
+  }
+}

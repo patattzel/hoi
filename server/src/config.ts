@@ -1,0 +1,190 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface HoiConfig {
+  port: number;
+  nodeEnv: string;
+  isProduction: boolean;
+  appOrigin: string;
+  dataDir: string;
+  attachmentsDir: string;
+  databaseUrl: string | null;
+  redisUrl: string | null;
+  sessionSecret: string;
+  proxySecret: string;
+  demoMode: boolean;
+  cloudron: {
+    isCloudron: boolean;
+    appDomain: string | null;
+    imap: {
+      enabled: boolean;
+      host: string;
+      port: number;
+      secure: boolean;
+      user: string;
+      pass: string;
+      toAddress: string;
+      toDomain: string;
+    };
+    smtp: {
+      enabled: boolean;
+      host: string;
+      port: number;
+      secure: boolean;
+      user: string;
+      pass: string;
+      from: string;
+      fromDisplayName: string;
+      domain: string;
+    };
+    oidc: {
+      enabled: boolean;
+      providerName: string;
+      issuer: string;
+      discoveryUrl: string;
+      authEndpoint: string;
+      tokenEndpoint: string;
+      profileEndpoint: string;
+      clientId: string;
+      clientSecret: string;
+    };
+  };
+}
+
+function getOrCreateSecret(dataDir: string, envName: string, fileName: string): string {
+  const fromEnv = process.env[envName];
+  if (fromEnv && fromEnv.trim().length >= 16) {
+    return fromEnv.trim();
+  }
+  const secretPath = path.join(dataDir, fileName);
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (existing.length >= 16) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretPath, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+function loadConfig(): HoiConfig {
+  const port = Number(process.env.PORT || 3000);
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const isProduction = nodeEnv === 'production';
+
+  const isCloudron = Boolean(
+    process.env.CLOUDRON ||
+      process.env.CLOUDRON_APP_ORIGIN ||
+      process.env.CLOUDRON_POSTGRESQL_URL
+  );
+
+  const defaultDataDir = isCloudron ? '/app/data' : path.resolve(process.cwd(), 'data');
+  const dataDir = process.env.HOI_DATA_DIR || process.env.DATA_DIR || defaultDataDir;
+  const attachmentsDir = path.join(dataDir, 'attachments');
+
+  const appOrigin =
+    process.env.CLOUDRON_APP_ORIGIN ||
+    process.env.APP_ORIGIN ||
+    `http://localhost:${port}`;
+
+  const databaseUrl =
+    process.env.CLOUDRON_POSTGRESQL_URL ||
+    process.env.DATABASE_URL ||
+    null;
+
+  const redisUrl =
+    process.env.CLOUDRON_REDIS_URL ||
+    process.env.REDIS_URL ||
+    null;
+
+  const imapHost = process.env.CLOUDRON_MAIL_IMAP_SERVER || process.env.IMAP_HOST || '';
+  const imapImapsPort = Number(process.env.CLOUDRON_MAIL_IMAPS_PORT || 0);
+  const imapPlainPort = Number(process.env.CLOUDRON_MAIL_IMAP_PORT || process.env.IMAP_PORT || 0);
+  const imapUseTls = Boolean(imapImapsPort) || process.env.IMAP_SECURE === 'true';
+  const imapPort = imapUseTls ? (imapImapsPort || 993) : (imapPlainPort || 143);
+  const imapUser = process.env.CLOUDRON_MAIL_IMAP_USERNAME || process.env.IMAP_USER || '';
+  const imapPass = process.env.CLOUDRON_MAIL_IMAP_PASSWORD || process.env.IMAP_PASS || '';
+  const imapTo = process.env.CLOUDRON_MAIL_TO || process.env.MAIL_TO || '';
+  const imapDomain = process.env.CLOUDRON_MAIL_TO_DOMAIN || process.env.MAIL_DOMAIN || 'hoi.local';
+
+  const smtpHost = process.env.CLOUDRON_MAIL_SMTP_SERVER || process.env.SMTP_HOST || '';
+  const smtpSmtpsPort = Number(process.env.CLOUDRON_MAIL_SMTPS_PORT || 0);
+  const smtpPlainPort = Number(process.env.CLOUDRON_MAIL_SMTP_PORT || process.env.SMTP_PORT || 0);
+  // Per Cloudron docs: CLOUDRON_MAIL_SMTP_PORT disables TLS/STARTTLS; CLOUDRON_MAIL_SMTPS_PORT is TLS.
+  const smtpSecure = Boolean(smtpSmtpsPort && !smtpPlainPort) || process.env.SMTP_SECURE === 'true';
+  const smtpPort = smtpPlainPort || smtpSmtpsPort || 587;
+  const smtpUser = process.env.CLOUDRON_MAIL_SMTP_USERNAME || process.env.SMTP_USER || '';
+  const smtpPass = process.env.CLOUDRON_MAIL_SMTP_PASSWORD || process.env.SMTP_PASS || '';
+  const smtpFrom = process.env.CLOUDRON_MAIL_FROM || process.env.SMTP_FROM || `hoi@${imapDomain}`;
+  const smtpFromDisplayName =
+    process.env.CLOUDRON_MAIL_FROM_DISPLAY_NAME || process.env.SMTP_FROM_NAME || 'HOI';
+  const smtpDomain = process.env.CLOUDRON_MAIL_DOMAIN || imapDomain;
+
+  const oidcIssuer = process.env.CLOUDRON_OIDC_ISSUER || process.env.OIDC_ISSUER || '';
+  const oidcClientId = process.env.CLOUDRON_OIDC_CLIENT_ID || process.env.OIDC_CLIENT_ID || '';
+  const oidcClientSecret =
+    process.env.CLOUDRON_OIDC_CLIENT_SECRET || process.env.OIDC_CLIENT_SECRET || '';
+
+  const demoModeEnv = process.env.HOI_DEMO_MODE;
+  const demoMode =
+    demoModeEnv !== undefined
+      ? demoModeEnv === 'true' || demoModeEnv === '1'
+      : !isCloudron;
+
+  return {
+    port,
+    nodeEnv,
+    isProduction,
+    appOrigin: appOrigin.replace(/\/$/, ''),
+    dataDir,
+    attachmentsDir,
+    databaseUrl,
+    redisUrl,
+    sessionSecret: getOrCreateSecret(dataDir, 'SESSION_SECRET', '.session_secret'),
+    proxySecret: getOrCreateSecret(dataDir, 'PROXY_SECRET', '.proxy_secret'),
+    demoMode,
+    cloudron: {
+      isCloudron,
+      appDomain: process.env.CLOUDRON_APP_DOMAIN || null,
+      imap: {
+        enabled: Boolean(imapHost && imapUser && imapPass),
+        host: imapHost,
+        port: imapPort,
+        secure: imapUseTls,
+        user: imapUser,
+        pass: imapPass,
+        toAddress: imapTo || smtpFrom,
+        toDomain: imapDomain,
+      },
+      smtp: {
+        enabled: Boolean(smtpHost),
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        user: smtpUser,
+        pass: smtpPass,
+        from: smtpFrom,
+        fromDisplayName: smtpFromDisplayName,
+        domain: smtpDomain,
+      },
+      oidc: {
+        enabled: Boolean(oidcIssuer && oidcClientId && oidcClientSecret),
+        providerName: process.env.CLOUDRON_OIDC_PROVIDER_NAME || 'Cloudron',
+        issuer: oidcIssuer.replace(/\/$/, ''),
+        discoveryUrl: process.env.CLOUDRON_OIDC_DISCOVERY_URL || `${oidcIssuer.replace(/\/$/, '')}/.well-known/openid-configuration`,
+        authEndpoint: process.env.CLOUDRON_OIDC_AUTH_ENDPOINT || '',
+        tokenEndpoint: process.env.CLOUDRON_OIDC_TOKEN_ENDPOINT || '',
+        profileEndpoint: process.env.CLOUDRON_OIDC_PROFILE_ENDPOINT || '',
+        clientId: oidcClientId,
+        clientSecret: oidcClientSecret,
+      },
+    },
+  };
+}
+
+export const config = loadConfig();
