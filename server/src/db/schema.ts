@@ -211,6 +211,98 @@ CREATE TABLE IF NOT EXISTS thread_steps (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_thread_steps_thread ON thread_steps(thread_id, position ASC, created_at ASC);
+
+-- =========================================================================
+-- HOI CALENDAR (HEY Calendar + Linear Year View + Fizzy Craft)
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS calendars (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '#1d4ed8',
+  visible BOOLEAN NOT NULL DEFAULT TRUE,
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_calendars_user ON calendars(user_id, position ASC);
+
+CREATE TABLE IF NOT EXISTS calendar_events (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+  thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  start_at TIMESTAMPTZ NOT NULL,
+  end_at TIMESTAMPTZ NOT NULL,
+  all_day BOOLEAN NOT NULL DEFAULT FALSE,
+  is_maybe BOOLEAN NOT NULL DEFAULT FALSE,
+  is_circled BOOLEAN NOT NULL DEFAULT FALSE,
+  show_countdown BOOLEAN NOT NULL DEFAULT FALSE,
+  recurrence TEXT NOT NULL DEFAULT 'none'
+    CHECK (recurrence IN ('none', 'weekly', 'monthly', 'yearly')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cal_events_user_range ON calendar_events(user_id, start_at, end_at);
+CREATE INDEX IF NOT EXISTS idx_cal_events_thread ON calendar_events(thread_id);
+
+CREATE TABLE IF NOT EXISTS calendar_day_meta (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day_date TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  journal TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(user_id, day_date)
+);
+CREATE INDEX IF NOT EXISTS idx_cal_day_meta_user ON calendar_day_meta(user_id, day_date);
+
+CREATE TABLE IF NOT EXISTS calendar_weekly_todos (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  week_start TEXT NOT NULL,
+  title TEXT NOT NULL,
+  completed BOOLEAN NOT NULL DEFAULT FALSE,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cal_weekly_todos_user ON calendar_weekly_todos(user_id, week_start);
+
+CREATE TABLE IF NOT EXISTS calendar_habits (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  emoji TEXT NOT NULL DEFAULT '✓',
+  color TEXT NOT NULL DEFAULT '#246a49',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cal_habits_user ON calendar_habits(user_id, position ASC);
+
+CREATE TABLE IF NOT EXISTS calendar_habit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  habit_id TEXT NOT NULL REFERENCES calendar_habits(id) ON DELETE CASCADE,
+  day_date TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(habit_id, day_date)
+);
+CREATE INDEX IF NOT EXISTS idx_cal_habit_logs_user ON calendar_habit_logs(user_id, day_date);
+
+CREATE TABLE IF NOT EXISTS calendar_time_entries (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'Fokus',
+  started_at TIMESTAMPTZ NOT NULL,
+  ended_at TIMESTAMPTZ,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cal_time_user ON calendar_time_entries(user_id, started_at DESC);
 `;
 
 export async function runMigrations(db: DbClient): Promise<void> {

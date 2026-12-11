@@ -3,6 +3,7 @@ import {
   Archive,
   BellRing,
   BookOpen,
+  Calendar,
   Clock,
   FileText,
   Globe,
@@ -117,6 +118,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Receipt size={15} />,
         run: () => {
           onNavigate('paper_trail');
+          onClose();
+        },
+      },
+      {
+        id: 'nav-calendar',
+        group: 'navigate',
+        label: `HOI ${t.calendar}`,
+        hint: '7',
+        icon: <Calendar size={15} />,
+        run: () => {
+          onNavigate('calendar');
           onClose();
         },
       },

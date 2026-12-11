@@ -31,6 +31,7 @@ import {
 import { sendOutboundEmail } from '../services/smtpSender.js';
 import { ImapSyncWorker } from '../services/imapWorker.js';
 import { BubbleUpWorker } from '../services/bubbleUpWorker.js';
+import { createCalendarRouter } from './calendar.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -1625,6 +1626,11 @@ export function createApiRouter(
       next(err);
     }
   });
+
+  // =========================================================================
+  // HOI CALENDAR
+  // =========================================================================
+  router.use('/calendar', createCalendarRouter(db));
 
   return router;
 }

@@ -3,6 +3,7 @@ export type ViewMode =
   | 'imbox'
   | 'feed'
   | 'paper_trail'
+  | 'calendar'
   | 'screener'
   | 'bubble_up'
   | 'reply_later'
@@ -241,4 +242,89 @@ export interface SettingsResponse {
     imapAddon: { enabled: boolean; host: string; port: number; toAddress: string };
     smtpAddon: { enabled: boolean; host: string; port: number; from: string };
   };
+}
+
+export type CalendarSubView = 'day' | 'week' | 'year';
+
+export interface CalendarLayer {
+  id: string;
+  name: string;
+  color: string;
+  visible: boolean;
+  is_default: boolean;
+  position: number;
+}
+
+export interface CalendarEvent {
+  id: string;
+  source_event_id?: string;
+  is_occurrence?: boolean;
+  calendar_id: string;
+  calendar_name?: string;
+  calendar_color?: string;
+  thread_id: string | null;
+  thread_subject?: string | null;
+  title: string;
+  notes: string;
+  location: string;
+  start_at: string;
+  end_at: string;
+  all_day: boolean;
+  is_maybe: boolean;
+  is_circled: boolean;
+  show_countdown: boolean;
+  recurrence: 'none' | 'weekly' | 'monthly' | 'yearly';
+}
+
+export interface CalendarCountdown {
+  id: string;
+  title: string;
+  start_at: string;
+  calendar_color: string;
+  days_until: number;
+}
+
+export interface CalendarWeeklyTodo {
+  id: string;
+  week_start: string;
+  title: string;
+  completed: boolean;
+  carried_over?: boolean;
+  position: number;
+}
+
+export interface CalendarHabit {
+  id: string;
+  name: string;
+  emoji: string;
+  color: string;
+  position: number;
+}
+
+export interface CalendarHabitLog {
+  habit_id: string;
+  day_date: string;
+}
+
+export interface CalendarTimeEntry {
+  id: string;
+  title: string;
+  category: string;
+  started_at: string;
+  ended_at: string | null;
+  notes: string;
+}
+
+export interface CalendarOverviewResponse {
+  view: CalendarSubView;
+  date: string;
+  weekStart: string;
+  calendars: CalendarLayer[];
+  events: CalendarEvent[];
+  countdowns: CalendarCountdown[];
+  dayMeta: Record<string, { label: string; journal: string }>;
+  weeklyTodos: CalendarWeeklyTodo[];
+  habits: CalendarHabit[];
+  habitLogs: CalendarHabitLog[];
+  timeEntries: CalendarTimeEntry[];
 }

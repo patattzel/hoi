@@ -277,3 +277,153 @@ test('formatComposedTextToHtml renders clean semantic email HTML with XSS safety
   assert.ok(html.includes('<div class="hoi-signature">--<br />Viele Grüße<br />Ada</div>'));
 });
 
+test('HOI Calendar natural-language quick-add & ICS roundtrip', async () => {
+  const { parseQuickEventInput, generateIcsFeed, parseIcsEvents } = await import(
+    './services/calendarUtils.js'
+  );
+
+  const ref = new Date(2026, 4, 10, 9, 0, 0); // 10 May 2026
+  const timed = parseQuickEventInput('Kaffee mit Mira morgen 14:00-15:30', ref);
+  assert.equal(timed.title, 'Kaffee mit Mira');
+  assert.equal(timed.all_day, false);
+  assert.equal(timed.is_maybe, false);
+  assert.equal(new Date(timed.start_at).getDate(), 11);
+  assert.equal(new Date(timed.start_at).getHours(), 14);
+  assert.equal(new Date(timed.end_at).getMinutes(), 30);
+
+  const trip = parseQuickEventInput('Sommerferien Graubünden 15.07-22.07 ? !', ref);
+  assert.equal(trip.title, 'Sommerferien Graubünden');
+  assert.equal(trip.all_day, true);
+  assert.equal(trip.is_maybe, true);
+  assert.equal(trip.is_circled, true);
+  assert.equal(new Date(trip.start_at).getMonth(), 6); // July
+  assert.equal(new Date(trip.end_at).getDate(), 22);
+
+  const ics = generateIcsFeed([
+    {
+      id: 'ev-1',
+      title: 'HOI Release',
+      location: 'Zürich',
+      notes: 'Go live!',
+      start_at: timed.start_at,
+      end_at: timed.end_at,
+      all_day: false,
+    },
+  ]);
+  assert.ok(ics.includes('BEGIN:VCALENDAR'));
+  const parsedBack = parseIcsEvents(ics);
+  assert.equal(parsedBack.length, 1);
+  assert.equal(parsedBack[0].title, 'HOI Release');
+  assert.equal(parsedBack[0].location, 'Zürich');
+});
+
+test('HOI Calendar REST API: Quick-Add, Year View, Sometime This Week, Habits, Time Track & ICS', async () => {
+  resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  await getOrCreateDefaultUser(db);
+
+  const imapWorker = new ImapSyncWorker(db);
+  const bubbleWorker = new BubbleUpWorker(db);
+  const app = createApp(db, imapWorker, bubbleWorker);
+  const server = await new Promise<import('node:http').Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const initRes = await fetch(`${base}/api/calendar/overview?view=week&date=2026-06-10`);
+    const cookie = initRes.headers.get('set-cookie')?.split(';')[0] || '';
+    assert.equal(initRes.status, 200);
+    const initData = (await initRes.json()) as { calendars: Array<{ id: string }> };
+    assert.equal(initData.calendars.length, 3);
+
+    // Create event via natural-language quickText
+    const quickRes = await fetch(`${base}/api/calendar/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        quickText: 'Team Retreat 14.07-18.07 !',
+        show_countdown: true,
+      }),
+    });
+    assert.equal(quickRes.status, 201);
+
+    // Linear Year View returns the multi-day event
+    const yearRes = await fetch(`${base}/api/calendar/overview?view=year&date=2026-06-10`, {
+      headers: { Cookie: cookie },
+    });
+    const yearData = (await yearRes.json()) as {
+      events: Array<{ title: string; all_day: boolean; is_circled: boolean }>;
+    };
+    assert.equal(yearData.events.length, 1);
+    assert.equal(yearData.events[0].title, 'Team Retreat');
+    assert.equal(yearData.events[0].all_day, true);
+    assert.equal(yearData.events[0].is_circled, true);
+
+    // Day Label & Journal upsert
+    const dayRes = await fetch(`${base}/api/calendar/days/2026-06-10`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ label: 'Fokus-Tag', journal: 'Klarer Kopf.' }),
+    });
+    assert.equal(dayRes.status, 200);
+
+    // Sometime This Week -> Schedule onto day
+    const todoRes = await fetch(`${base}/api/calendar/weekly-todos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Steuerbelege sortieren', week_start: '2026-06-08' }),
+    });
+    const { todo } = (await todoRes.json()) as { todo: { id: string } };
+    const schedRes = await fetch(`${base}/api/calendar/weekly-todos/${todo.id}/schedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ day_date: '2026-06-10', hour: 11 }),
+    });
+    assert.equal(schedRes.status, 201);
+
+    // Habit creation & toggle
+    const habitRes = await fetch(`${base}/api/calendar/habits`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ name: 'Lesen', emoji: '📖' }),
+    });
+    const { habit } = (await habitRes.json()) as { habit: { id: string } };
+    const toggleRes = await fetch(`${base}/api/calendar/habits/${habit.id}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ day_date: '2026-06-10' }),
+    });
+    const toggled = (await toggleRes.json()) as { completed: boolean };
+    assert.equal(toggled.completed, true);
+
+    // One-Tap Time Tracker start & stop
+    const timeStartRes = await fetch(`${base}/api/calendar/time/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Design Review', category: 'Fokus' }),
+    });
+    const { entry } = (await timeStartRes.json()) as { entry: { id: string } };
+    const timeStopRes = await fetch(`${base}/api/calendar/time/${entry.id}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({}),
+    });
+    assert.equal(timeStopRes.status, 200);
+
+    // ICS Feed Export
+    const icsRes = await fetch(`${base}/api/calendar/feed.ics`, { headers: { Cookie: cookie } });
+    assert.equal(icsRes.status, 200);
+    const icsBody = await icsRes.text();
+    assert.ok(icsBody.includes('SUMMARY:Team Retreat'));
+    assert.ok(icsBody.includes('SUMMARY:Steuerbelege sortieren'));
+  } finally {
+    server.close();
+    await db.close();
+  }
+});
+

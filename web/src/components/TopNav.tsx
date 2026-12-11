@@ -3,6 +3,7 @@ import {
   Archive,
   BellRing,
   BookOpen,
+  Calendar,
   Clock,
   FileText,
   Globe,
@@ -103,7 +104,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           </button>
         </div>
 
-        {/* Clean 3 primary spaces — NO badge noise on Feed or Paper Trail */}
+        {/* Clean 4 primary spaces — Imbox, The Feed, Paper Trail, Kalender */}
         <nav className="hoi-nav-tabs" aria-label="Postfach-Bereiche">
           <button
             id="nav-imbox"
@@ -134,6 +135,16 @@ export const TopNav: React.FC<TopNavProps> = ({
           >
             <Receipt size={14} />
             <span>{t.paperTrail}</span>
+          </button>
+
+          <button
+            id="nav-calendar"
+            type="button"
+            className={`nav-tab ${view === 'calendar' ? 'active' : ''}`}
+            onClick={() => onSelectView('calendar')}
+          >
+            <Calendar size={14} />
+            <span>{t.calendar}</span>
           </button>
         </nav>
 
@@ -236,6 +247,17 @@ export const TopNav: React.FC<TopNavProps> = ({
                       <BellRing size={14} /> {t.bubbleUpView}
                     </span>
                     <kbd>6</kbd>
+                  </button>
+                  <button
+                    id="menu-calendar"
+                    type="button"
+                    className={`launcher-item ${view === 'calendar' ? 'active' : ''}`}
+                    onClick={() => go('calendar')}
+                  >
+                    <span className="launcher-item-left">
+                      <Calendar size={14} /> {t.calendar}
+                    </span>
+                    <kbd>7</kbd>
                   </button>
                 </div>
 

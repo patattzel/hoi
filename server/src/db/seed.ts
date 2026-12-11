@@ -2,6 +2,12 @@ import { v4 as uuidv4 } from 'uuid';
 import { DbClient } from './client.js';
 import { ingestEmail } from '../services/ingestion.js';
 import { getOrCreateDefaultUser } from '../services/auth.js';
+import {
+  addDays,
+  generateIcsFeed,
+  getMondayOfWeek,
+  toDateKey,
+} from '../services/calendarUtils.js';
 
 function hoursAgo(h: number): Date {
   return new Date(Date.now() - h * 60 * 60 * 1000);
@@ -220,7 +226,25 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
     [mira.threadId]
   );
 
-  // Thread 3 in Imbox (Previously Seen + Reply Later)
+  // Thread 3 in Imbox (Previously Seen + Reply Later + real .ics invite attachment!)
+  const nextWed = addDays(getMondayOfWeek(new Date()), 9);
+  const reviewStart = new Date(nextWed.getFullYear(), nextWed.getMonth(), nextWed.getDate(), 14, 0, 0);
+  const reviewEnd = new Date(nextWed.getFullYear(), nextWed.getMonth(), nextWed.getDate(), 15, 0, 0);
+  const sampleIcs = generateIcsFeed(
+    [
+      {
+        id: 'invite-q1-review',
+        title: 'Q1-Architektur-Review mit Tim',
+        location: 'Jitsi / Zürich',
+        notes: 'Architektur-Review für HOI & Cloudron Packaging',
+        start_at: reviewStart.toISOString(),
+        end_at: reviewEnd.toISOString(),
+        all_day: false,
+      },
+    ],
+    'Einladung'
+  );
+
   const tim = await ingestEmail(db, {
     userId: user.id,
     from: { name: 'Tim Berger', address: 'tim@bergwerk.io' },
@@ -233,11 +257,18 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
         <li>Donnerstag, 10:00 – 11:30 Uhr</li>
         <li>Freitag, 09:30 – 10:30 Uhr</li>
       </ul>
-      <p>Sag einfach kurz Bescheid, was dir am besten passt.</p>
+      <p>Den Favoriten am Mittwoch habe ich dir schon als <code>.ics</code> angehängt – sag kurz Bescheid, ob er passt.</p>
       <p>Viele Grüße, Tim</p>`,
     receivedAt: hoursAgo(18),
     forceBox: 'imbox',
     forceSeen: true,
+    attachments: [
+      {
+        filename: 'Q1-Architektur-Review.ics',
+        contentType: 'text/calendar',
+        content: Buffer.from(sampleIcs, 'utf8'),
+      },
+    ],
   });
 
   await db.query(
@@ -418,6 +449,302 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
   await db.query(
     `INSERT INTO world_subscribers (id, user_id, email, confirmed) VALUES ($1, $2, $3, TRUE)`,
     [uuidv4(), user.id, 'mira@produktkreis.ch']
+  );
+
+  // =========================================================================
+  // 6. HOI CALENDAR (Day Horizontal Timeline, Week Spread, Linear Year View)
+  // =========================================================================
+  const calPersonalId = uuidv4();
+  const calWorkId = uuidv4();
+  const calTripsId = uuidv4();
+
+  await db.query(
+    `INSERT INTO calendars (id, user_id, name, color, visible, is_default, position) VALUES
+       ($1, $4, 'Persönlich', '#1d4ed8', TRUE, TRUE, 0),
+       ($2, $4, 'Arbeit', '#246a49', TRUE, FALSE, 1),
+       ($3, $4, 'Reisen & Highlights', '#b85d14', TRUE, FALSE, 2)`,
+    [calPersonalId, calWorkId, calTripsId, user.id]
+  );
+
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const weekMon = getMondayOfWeek(today);
+  const year = today.getFullYear();
+
+  const at = (base: Date, h: number, m = 0) =>
+    new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m, 0, 0).toISOString();
+  const dayStart = (y: number, mo: number, d: number) =>
+    new Date(y, mo - 1, d, 0, 0, 0, 0).toISOString();
+  const dayEnd = (y: number, mo: number, d: number) =>
+    new Date(y, mo - 1, d, 23, 59, 59, 0).toISOString();
+
+  const seedCalEvents = [
+    // Today — clean horizontal timeline with clear Focus Gaps!
+    {
+      cal: calWorkId,
+      threadId: kickoff.threadId,
+      title: 'Cloudron Deployment-Review mit Jonas',
+      location: 'Jitsi / Zürich',
+      notes: 'SPF/DKIM, Backup-Intervall & HOI World durchgehen.',
+      start: at(today, 9, 30),
+      end: at(today, 10, 30),
+      allDay: false,
+      maybe: false,
+      circled: true,
+      countdown: false,
+    },
+    {
+      cal: calPersonalId,
+      threadId: mira.threadId,
+      title: 'Kaffee mit Mira im Viadukt',
+      location: 'Café Viadukt, Zürich',
+      notes: 'Erstes Feedback zur HOI-Beta besprechen.',
+      start: at(today, 13, 0),
+      end: at(today, 14, 0),
+      allDay: false,
+      maybe: false,
+      circled: false,
+      countdown: false,
+    },
+    {
+      cal: calWorkId,
+      threadId: null,
+      title: 'Deep Work: HOI Calendar Feinschliff',
+      location: 'Studio',
+      notes: 'Jahresansicht & Tastaturkürzel testen.',
+      start: at(today, 15, 30),
+      end: at(today, 17, 30),
+      allDay: false,
+      maybe: false,
+      circled: false,
+      countdown: false,
+    },
+    // This week — Maybe event, Multi-day span, Countdown!
+    {
+      cal: calPersonalId,
+      threadId: null,
+      title: 'Abendessen mit Clara?',
+      location: 'Kreis 4',
+      notes: 'Noch offen je nach Wetter.',
+      start: at(addDays(today, 1), 19, 0),
+      end: at(addDays(today, 1), 21, 0),
+      allDay: false,
+      maybe: true,
+      circled: false,
+      countdown: false,
+    },
+    {
+      cal: calTripsId,
+      threadId: null,
+      title: 'Berlin Kurztrip (Hotel Lindenhof)',
+      location: 'Berlin',
+      notes: 'ICE 704 · Check-in ab 15:00 Uhr.',
+      start: dayStart(
+        addDays(today, 2).getFullYear(),
+        addDays(today, 2).getMonth() + 1,
+        addDays(today, 2).getDate()
+      ),
+      end: dayEnd(
+        addDays(today, 4).getFullYear(),
+        addDays(today, 4).getMonth() + 1,
+        addDays(today, 4).getDate()
+      ),
+      allDay: true,
+      maybe: false,
+      circled: true,
+      countdown: true,
+    },
+    {
+      cal: calWorkId,
+      threadId: null,
+      title: 'HOI v1.0 Public Launch',
+      location: 'Cloudron App Store',
+      notes: 'Release Notes & HOI World Post publizieren.',
+      start: dayStart(
+        addDays(today, 14).getFullYear(),
+        addDays(today, 14).getMonth() + 1,
+        addDays(today, 14).getDate()
+      ),
+      end: dayEnd(
+        addDays(today, 14).getFullYear(),
+        addDays(today, 14).getMonth() + 1,
+        addDays(today, 14).getDate()
+      ),
+      allDay: true,
+      maybe: false,
+      circled: true,
+      countdown: true,
+    },
+    // Year View (Linear Wall-Planner multi-day & milestone arcs across the whole year!)
+    {
+      cal: calTripsId,
+      threadId: null,
+      title: 'Skitage Engadin',
+      location: 'Sils Maria',
+      notes: 'Langlauf & Hütte.',
+      start: dayStart(year, 2, 12),
+      end: dayEnd(year, 2, 16),
+      allDay: true,
+      maybe: false,
+      circled: false,
+      countdown: false,
+    },
+    {
+      cal: calWorkId,
+      threadId: null,
+      title: 'Spring Retreat & Roadmap',
+      location: 'Tessin',
+      notes: 'Ruhige Planungswoche fürs Team.',
+      start: dayStart(year, 4, 20),
+      end: dayEnd(year, 4, 24),
+      allDay: true,
+      maybe: false,
+      circled: true,
+      countdown: false,
+    },
+    {
+      cal: calWorkId,
+      threadId: null,
+      title: 'Indie Web Konferenz?',
+      location: 'Amsterdam',
+      notes: 'Tickets noch unverbindlich vorgemerkt.',
+      start: dayStart(year, 6, 4),
+      end: dayEnd(year, 6, 6),
+      allDay: true,
+      maybe: true,
+      circled: false,
+      countdown: false,
+    },
+    {
+      cal: calTripsId,
+      threadId: null,
+      title: 'Sommerferien Graubünden',
+      location: 'Val Bregaglia',
+      notes: 'Offline-Woche in den Bergen.',
+      start: dayStart(year, 7, 18),
+      end: dayEnd(year, 7, 28),
+      allDay: true,
+      maybe: false,
+      circled: true,
+      countdown: false,
+    },
+    {
+      cal: calTripsId,
+      threadId: null,
+      title: 'Herbstwanderung Wallis',
+      location: 'Val d’Anniviers',
+      notes: 'Hütten-Tour.',
+      start: dayStart(year, 10, 8),
+      end: dayEnd(year, 10, 12),
+      allDay: true,
+      maybe: false,
+      circled: false,
+      countdown: false,
+    },
+    {
+      cal: calPersonalId,
+      threadId: null,
+      title: 'Jahresausklang & Familie',
+      location: 'Zürich',
+      notes: 'Ruhige Tage zwischen den Jahren.',
+      start: dayStart(year, 12, 24),
+      end: dayEnd(year, 12, 29),
+      allDay: true,
+      maybe: false,
+      circled: true,
+      countdown: false,
+    },
+  ];
+
+  for (const ev of seedCalEvents) {
+    await db.query(
+      `INSERT INTO calendar_events (
+         id, user_id, calendar_id, thread_id, title, notes, location,
+         start_at, end_at, all_day, is_maybe, is_circled, show_countdown, recurrence
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'none')`,
+      [
+        uuidv4(),
+        user.id,
+        ev.cal,
+        ev.threadId,
+        ev.title,
+        ev.notes,
+        ev.location,
+        ev.start,
+        ev.end,
+        ev.allDay,
+        ev.maybe,
+        ev.circled,
+        ev.countdown,
+      ]
+    );
+  }
+
+  // Day Labels & Today's Daily Journal
+  await db.query(
+    `INSERT INTO calendar_day_meta (id, user_id, day_date, label, journal) VALUES
+       ($1, $4, $5, 'Fokus-Tag', 'Ruhiger Vormittag vor dem Review mit Jonas. Zwei Stunden am Stück für HOI Calendar reserviert – fühlt sich gut an, ohne Meetings dazwischen.'),
+       ($2, $4, $6, 'Zürich', ''),
+       ($3, $4, $7, 'Reisetag', '')`,
+    [
+      uuidv4(),
+      uuidv4(),
+      uuidv4(),
+      user.id,
+      toDateKey(today),
+      toDateKey(addDays(today, 1)),
+      toDateKey(addDays(today, 2)),
+    ]
+  );
+
+  // Sometime This Week (Flexible Weekly To-Dos)
+  const weekStartKey = toDateKey(weekMon);
+  const weeklyItems = [
+    { title: 'Cloudron DNS-Einträge für world@ gegenprüfen', completed: true, pos: 0 },
+    { title: 'SBB Halbtax-Verlängerung prüfen', completed: false, pos: 1 },
+    { title: 'Buch „Calm Technology“ bestellen', completed: false, pos: 2 },
+  ];
+  for (const item of weeklyItems) {
+    await db.query(
+      `INSERT INTO calendar_weekly_todos (id, user_id, week_start, title, completed, position)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [uuidv4(), user.id, weekStartKey, item.title, item.completed, item.pos]
+    );
+  }
+
+  // Habits + Check-ins this week
+  const habitRun = uuidv4();
+  const habitRead = uuidv4();
+  const habitDeep = uuidv4();
+  await db.query(
+    `INSERT INTO calendar_habits (id, user_id, name, emoji, color, position) VALUES
+       ($1, $4, 'Bewegung', '🏃', '#246a49', 0),
+       ($2, $4, '20 Min. Lesen', '📖', '#1d4ed8', 1),
+       ($3, $4, 'Fokusblock', '🎯', '#b85d14', 2)`,
+    [habitRun, habitRead, habitDeep, user.id]
+  );
+
+  const habitCheckDays = [
+    { habit: habitRun, day: toDateKey(weekMon) },
+    { habit: habitRun, day: toDateKey(addDays(weekMon, 2)) },
+    { habit: habitRead, day: toDateKey(weekMon) },
+    { habit: habitRead, day: toDateKey(addDays(weekMon, 1)) },
+    { habit: habitRead, day: toDateKey(today) },
+    { habit: habitDeep, day: toDateKey(today) },
+  ];
+  for (const log of habitCheckDays) {
+    await db.query(
+      `INSERT INTO calendar_habit_logs (id, user_id, habit_id, day_date)
+       VALUES ($1, $2, $3, $4) ON CONFLICT (habit_id, day_date) DO NOTHING`,
+      [uuidv4(), user.id, log.habit, log.day]
+    );
+  }
+
+  // One completed Time Track block earlier today
+  await db.query(
+    `INSERT INTO calendar_time_entries (id, user_id, title, category, started_at, ended_at, notes)
+     VALUES ($1, $2, 'Morgen-Triage & Screener', 'Fokus', $3, $4, 'Alle neuen Absender gescreent.')`,
+    [uuidv4(), user.id, at(today, 8, 15), at(today, 9, 0)]
   );
 
   return true;

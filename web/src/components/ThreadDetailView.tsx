@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Award,
   BellRing,
+  Calendar,
   Check,
   ChevronDown,
   Clock,
@@ -51,6 +52,7 @@ interface ThreadDetailViewProps {
   ) => void;
   onOpenMerge: () => void;
   onPreviewFile: (file: AttachmentItem) => void;
+  onOpenCalendar?: () => void;
 }
 
 export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
@@ -63,6 +65,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   onQueueSend,
   onOpenMerge,
   onPreviewFile,
+  onOpenCalendar,
 }) => {
   const t = strings[user.locale];
   const { thread, messages, attachments, notes, steps = [] } = detail;
@@ -81,6 +84,10 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   const [stepsOpen, setStepsOpen] = useState(steps.length > 0);
   const [stepInput, setStepInput] = useState('');
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+
+  const [calQuickOpen, setCalQuickOpen] = useState(false);
+  const [calQuickInput, setCalQuickInput] = useState('');
+  const [importedIcsIds, setImportedIcsIds] = useState<string[]>([]);
 
   const draftKey = `hoi_reply_draft_${thread.id}`;
   const [replyBody, setReplyBody] = useState(() => localStorage.getItem(draftKey) || '');
@@ -608,10 +615,66 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                   <StickyNote size={13} /> + {t.addNote}
                 </button>
               )}
+
+              <button
+                id="btn-thread-to-calendar"
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => {
+                  setCalQuickOpen((o) => !o);
+                  setCalQuickInput(`${thread.subject} morgen 10:00`);
+                }}
+              >
+                <Calendar size={13} /> + {t.calAddToCalendar}
+              </button>
             </div>
           </div>
         )}
       </div>
+
+      {/* Inline Quick-Schedule from Email into HOI Calendar */}
+      {calQuickOpen && (
+        <form
+          className="cal-thread-quick-slip"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!calQuickInput.trim()) return;
+            await api.createCalendarEvent({
+              quickText: calQuickInput.trim(),
+              thread_id: thread.id,
+            });
+            setCalQuickOpen(false);
+            onToast(
+              user.locale === 'de'
+                ? 'Termin in HOI Kalender eingetragen & verknüpft'
+                : 'Added & linked to HOI Calendar'
+            );
+          }}
+        >
+          <Calendar size={14} color="var(--accent)" />
+          <input
+            autoFocus
+            value={calQuickInput}
+            onChange={(e) => setCalQuickInput(e.target.value)}
+            placeholder="z. B. Review mit Jonas morgen 14:00-15:00"
+          />
+          <button type="submit" className="btn btn-xs btn-primary">
+            {t.save}
+          </button>
+          {onOpenCalendar && (
+            <button type="button" className="btn btn-xs" onClick={onOpenCalendar}>
+              {t.calendar}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-icon btn-ghost"
+            onClick={() => setCalQuickOpen(false)}
+          >
+            <X size={13} />
+          </button>
+        </form>
+      )}
 
       {/* Fizzy Steps Checklist Card */}
       {stepsOpen && (
@@ -851,7 +914,75 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
             />
 
             {msgAtts.length > 0 && (
-              <div style={{ padding: '0 22px 16px' }}>
+              <div style={{ padding: '0 22px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {msgAtts
+                  .filter(
+                    (att) =>
+                      att.filename.toLowerCase().endsWith('.ics') ||
+                      att.content_type.toLowerCase().includes('calendar')
+                  )
+                  .map((icsAtt) => {
+                    const alreadyImported = importedIcsIds.includes(icsAtt.id);
+                    return (
+                      <div key={`ics-${icsAtt.id}`} className="cal-ics-invite-card">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <Calendar size={16} color="var(--accent)" />
+                          <div>
+                            <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                              {user.locale === 'de' ? 'Kalendereinladung (.ics)' : 'Calendar invite (.ics)'}
+                            </div>
+                            <div style={{ fontSize: 12.5, color: 'var(--ink-2)' }}>
+                              {icsAtt.filename}
+                            </div>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {alreadyImported ? (
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-sage"
+                              onClick={onOpenCalendar}
+                            >
+                              <Check size={12} />{' '}
+                              {user.locale === 'de' ? 'Im Kalender ansehen' : 'View in calendar'}
+                            </button>
+                          ) : (
+                            <button
+                              id="btn-import-ics-invite"
+                              type="button"
+                              className="btn btn-xs btn-primary"
+                              onClick={async () => {
+                                try {
+                                  const res = await api.importIcs({
+                                    attachmentId: icsAtt.id,
+                                    threadId: thread.id,
+                                  });
+                                  setImportedIcsIds((prev) => [...prev, icsAtt.id]);
+                                  onToast(
+                                    user.locale === 'de'
+                                      ? `${res.count} Termin(e) in HOI Kalender übernommen`
+                                      : `Added ${res.count} event(s) to HOI Calendar`
+                                  );
+                                } catch (err) {
+                                  onToast(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Kalendereinladung konnte nicht importiert werden'
+                                  );
+                                }
+                              }}
+                            >
+                              <Plus size={12} />{' '}
+                              {user.locale === 'de'
+                                ? 'In HOI Kalender übernehmen'
+                                : 'Add to HOI Calendar'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
                 <div className="paper-chips">
                   {msgAtts.map((att) => (
                     <div key={att.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>

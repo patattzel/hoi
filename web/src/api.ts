@@ -252,4 +252,103 @@ export const api = {
     request<{ ok: boolean; synced: number; errors: string[] }>('/api/settings/sync', {
       method: 'POST',
     }),
+
+  // HOI Calendar
+  calendarOverview: (view: 'day' | 'week' | 'year', date: string) =>
+    request<import('./types').CalendarOverviewResponse>(
+      `/api/calendar/overview?view=${encodeURIComponent(view)}&date=${encodeURIComponent(date)}`
+    ),
+
+  createCalendar: (name: string, color: string) =>
+    request<{ calendar: import('./types').CalendarLayer }>('/api/calendar/calendars', {
+      method: 'POST',
+      body: JSON.stringify({ name, color }),
+    }),
+
+  updateCalendar: (id: string, patch: Partial<{ name: string; color: string; visible: boolean }>) =>
+    request<{ calendar: import('./types').CalendarLayer }>(`/api/calendar/calendars/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  createCalendarEvent: (payload: Record<string, unknown>) =>
+    request<{ event: import('./types').CalendarEvent }>('/api/calendar/events', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCalendarEvent: (id: string, patch: Record<string, unknown>) =>
+    request<{ event: import('./types').CalendarEvent }>(`/api/calendar/events/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteCalendarEvent: (id: string) =>
+    request<{ ok: boolean }>(`/api/calendar/events/${id}`, { method: 'DELETE' }),
+
+  updateCalendarDay: (date: string, patch: { label?: string; journal?: string }) =>
+    request<{ day_date: string; label: string; journal: string }>(`/api/calendar/days/${date}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  addWeeklyTodo: (title: string, week_start: string) =>
+    request<{ todo: import('./types').CalendarWeeklyTodo }>('/api/calendar/weekly-todos', {
+      method: 'POST',
+      body: JSON.stringify({ title, week_start }),
+    }),
+
+  updateWeeklyTodo: (id: string, patch: { completed?: boolean; title?: string; week_start?: string }) =>
+    request<{ todo: import('./types').CalendarWeeklyTodo }>(`/api/calendar/weekly-todos/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteWeeklyTodo: (id: string) =>
+    request<{ ok: boolean }>(`/api/calendar/weekly-todos/${id}`, { method: 'DELETE' }),
+
+  scheduleWeeklyTodo: (id: string, day_date: string, hour = 10, all_day = false) =>
+    request<{ event: import('./types').CalendarEvent }>(`/api/calendar/weekly-todos/${id}/schedule`, {
+      method: 'POST',
+      body: JSON.stringify({ day_date, hour, all_day }),
+    }),
+
+  addHabit: (name: string, emoji: string, color = '#246a49') =>
+    request<{ habit: import('./types').CalendarHabit }>('/api/calendar/habits', {
+      method: 'POST',
+      body: JSON.stringify({ name, emoji, color }),
+    }),
+
+  deleteHabit: (id: string) =>
+    request<{ ok: boolean }>(`/api/calendar/habits/${id}`, { method: 'DELETE' }),
+
+  toggleHabit: (id: string, day_date: string) =>
+    request<{ completed: boolean; day_date: string }>(`/api/calendar/habits/${id}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ day_date }),
+    }),
+
+  startTimeEntry: (title: string, category = 'Fokus') =>
+    request<{ entry: import('./types').CalendarTimeEntry }>('/api/calendar/time/start', {
+      method: 'POST',
+      body: JSON.stringify({ title, category }),
+    }),
+
+  stopTimeEntry: (id: string, title?: string) =>
+    request<{ entry: import('./types').CalendarTimeEntry }>(`/api/calendar/time/${id}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+
+  deleteTimeEntry: (id: string) =>
+    request<{ ok: boolean }>(`/api/calendar/time/${id}`, { method: 'DELETE' }),
+
+  importIcs: (payload: { icsText?: string; attachmentId?: string; threadId?: string }) =>
+    request<{ ok: boolean; count: number; events: import('./types').CalendarEvent[] }>(
+      '/api/calendar/import-ics',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 };

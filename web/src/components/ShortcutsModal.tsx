@@ -52,6 +52,12 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 <kbd>6</kbd>
               </div>
               <div className="shortcut-row">
+                <span>{de ? 'Kalender' : 'Calendar'}</span>
+                <span>
+                  <kbd>7</kbd> / <kbd>G</kbd> <kbd>C</kbd>
+                </span>
+              </div>
+              <div className="shortcut-row">
                 <span>The Screener</span>
                 <span>
                   <kbd>G</kbd> <kbd>S</kbd>
@@ -66,7 +72,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
             </div>
 
             <div className="shortcut-group">
-              <h3>{de ? 'Liste & Aktionen' : 'List & Actions'}</h3>
+              <h3>{de ? 'Liste, Thread & Kalender' : 'List, Thread & Calendar'}</h3>
               <div className="shortcut-row">
                 <span>{de ? 'Neue E-Mail' : 'Write email'}</span>
                 <kbd>C</kbd>
@@ -90,12 +96,10 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 <kbd>E</kbd>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Später antworten' : 'Reply Later'}</span>
-                <kbd>L</kbd>
-              </div>
-              <div className="shortcut-row">
-                <span>{de ? 'Zurückgestellt' : 'Set Aside'}</span>
-                <kbd>S</kbd>
+                <span>{de ? 'Später antworten / Zurückstellen' : 'Reply Later / Set Aside'}</span>
+                <span>
+                  <kbd>L</kbd> / <kbd>S</kbd>
+                </span>
               </div>
               <div className="shortcut-row">
                 <span>{de ? 'Goldenes Ticket' : 'Golden Ticket'}</span>
@@ -105,6 +109,12 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 <span>{de ? 'Antworten / Notiz (im Thread)' : 'Reply / Note (in thread)'}</span>
                 <span>
                   <kbd>R</kbd> / <kbd>N</kbd>
+                </span>
+              </div>
+              <div className="shortcut-row">
+                <span>{de ? 'Kalender: Tag / Woche / Jahr' : 'Calendar: Day / Week / Year'}</span>
+                <span>
+                  <kbd>D</kbd> / <kbd>W</kbd> / <kbd>Y</kbd>
                 </span>
               </div>
             </div>

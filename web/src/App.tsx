@@ -17,6 +17,7 @@ import { ThreadListView } from './components/ThreadListView';
 import { ThreadDetailView } from './components/ThreadDetailView';
 import { PaperStacksDock } from './components/PaperStacksDock';
 import { FocusReplyView } from './components/FocusReplyView';
+import { CalendarView } from './components/CalendarView';
 import { FilesView } from './components/FilesView';
 import { ClipsView } from './components/ClipsView';
 import { WorldView } from './components/WorldView';
@@ -249,6 +250,14 @@ export const App: React.FC = () => {
         return;
       }
 
+      if ((e.key === 'c' || e.key === 'C') && Date.now() - gPressedAt.current < 900) {
+        e.preventDefault();
+        gPressedAt.current = 0;
+        setActiveThreadId(null);
+        setView('calendar');
+        return;
+      }
+
       // Skip number navigation while inside The Screener so numeric shortcuts don't leave it accidentally
       if (view === 'screener') return;
 
@@ -259,6 +268,7 @@ export const App: React.FC = () => {
         '4': 'reply_later',
         '5': 'set_aside',
         '6': 'bubble_up',
+        '7': 'calendar',
       };
       if (numMap[e.key]) {
         e.preventDefault();
@@ -521,6 +531,7 @@ export const App: React.FC = () => {
   }
 
   const isEditorial = !activeThreadId && view === 'feed';
+  const isCalendarWide = !activeThreadId && view === 'calendar';
 
   return (
     <>
@@ -545,7 +556,11 @@ export const App: React.FC = () => {
         onSimulate={handleSimulate}
       />
 
-      <main className={`hoi-main ${isEditorial ? 'editorial' : ''}`}>
+      <main
+        className={`hoi-main ${isEditorial ? 'editorial' : ''} ${
+          isCalendarWide ? 'calendar-wide' : ''
+        }`}
+      >
         {activeThreadId && activeDetail ? (
           <ThreadDetailView
             detail={activeDetail}
@@ -560,6 +575,17 @@ export const App: React.FC = () => {
             onQueueSend={handleQueueSend}
             onOpenMerge={() => setMergeOpen(true)}
             onPreviewFile={(f) => setPreviewFile(f)}
+            onOpenCalendar={() => {
+              setActiveThreadId(null);
+              setActiveDetail(null);
+              setView('calendar');
+            }}
+          />
+        ) : view === 'calendar' ? (
+          <CalendarView
+            locale={user.locale}
+            onOpenThread={handleOpenThread}
+            onToast={(m) => showToast(m)}
           />
         ) : view === 'screener' ? (
           <ScreenerView
