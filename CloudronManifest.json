@@ -13,7 +13,6 @@
   "memoryLimit": 536870912,
   "minBoxVersion": "9.1.0",
   "website": "https://github.com/patattzel/hoi",
-  "packageUrl": "https://github.com/patattzel/hoi",
   "packagerName": "patattzel",
   "packagerUrl": "https://github.com/patattzel",
   "contactEmail": "patattzel@users.noreply.github.com",

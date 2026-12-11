@@ -80,7 +80,6 @@ function validateManifest(manifest, versionKey) {
     'minBoxVersion',
     'healthCheckPath',
     'website',
-    'packageUrl',
     'packagerName',
     'packagerUrl',
     'iconUrl',
