@@ -1,3 +1,10 @@
+[1.2.0]
+* Die Postrunde führt einzeln durch neue Nachrichten. Entscheidungen lassen sich rückgängig machen.
+* Private Notizen sind im Posteingang sichtbar und durchsuchbar. Kurze Notizen lassen sich als Aufgaben übernehmen.
+* Die Pinnwand zeigt, wem du noch antworten möchtest, auf wen du wartest und welche Nachrichten du dir gemerkt hast.
+* Überarbeitete Navigation mit Posteingang, Neue Absender, Lesestoff und Belege. Schriften lädt HOI lokal.
+* Für die automatische Postfachzuweisung unterstützt HOI einen eigenen OIDC-Client mit Token Exchange. Bei „unauthorized_client“ ist eine einmalige Einrichtung durch den Cloudron-Admin erforderlich. Anleitung unter https://github.com/patattzel/hoi/blob/main/docs/cloudron-mail.md
+
 [1.1.0]
 * Design System v2 & Swiss Editorial UX: 5 Themen (inkl. Nordic Sand, Tokyo Night, Everforest), Which-Key HUD (`G`-Chord), Split-Tiling-Workspace, Morning Briefing, Fast Screener, Waiting-on-Follow-Up, Unsubscribe Shield, Absender-Bundling, Sender-Dossier, Composer Assist Bar sowie neues Swiss Envelope Seal Branding (`logo.svg` / `logo.png`)
 * 100 % passwortloses Cloudron-Setup (`urn:cloudron:mail` Token Exchange, `.well-known` Discovery, HTTP Basic Client Auth, `id_token` Fallback, `scim` Addon): automatische Erkennung aller zugeteilten Postfächer & Aliase beim Login mit sofortigem Initial-Sync & OIDC Re-Auth-Hinweis
