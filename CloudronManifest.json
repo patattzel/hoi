@@ -11,7 +11,7 @@
   "healthCheckPath": "/api/health",
   "httpPort": 3000,
   "memoryLimit": 536870912,
-  "minBoxVersion": "9.1.0",
+  "minBoxVersion": "9.2.0",
   "website": "https://github.com/patattzel/hoi",
   "packagerName": "patattzel",
   "packagerUrl": "https://github.com/patattzel",

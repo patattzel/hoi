@@ -9,7 +9,7 @@
 Dieses Repository baut per **GitHub Actions** automatisch Multi-Arch-Docker-Images (`linux/amd64`, `linux/arm64`) nach **GitHub Container Registry (`ghcr.io/patattzel/hoi`)** und pflegt die offizielle **`CloudronVersions.json`**.
 
 1. **Einmalig prüfen (Repository-Besitzer)**: Stelle unter **GitHub → Packages → `hoi` → Package settings → Change visibility** sicher, dass das GHCR-Paket auf **Public** steht, damit Cloudron das Docker-Image ohne Login ziehen kann.
-2. **In Cloudron installieren (Cloudron 9.1+)**:
+2. **In Cloudron installieren (Cloudron 9.2+)**:
    - Öffne in deinem Cloudron-Dashboard **App Store → Add custom app → Community app** (oder nutze die Cloudron CLI).
    - Füge diese **Versions-URL** ein:
      ```text

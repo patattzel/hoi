@@ -116,6 +116,12 @@ function validateManifest(manifest, versionKey) {
   if (!manifest.addons || typeof manifest.addons !== 'object') {
     throw new Error(`addons must be an object`);
   }
+  if (manifest.addons.scim) {
+    const [maj = 0, min = 0] = String(manifest.minBoxVersion).split('.').map(Number);
+    if (maj < 9 || (maj === 9 && min < 2)) {
+      throw new Error(`scim addon requires minBoxVersion >= 9.2.0, got ${manifest.minBoxVersion}`);
+    }
+  }
 }
 
 function main() {
