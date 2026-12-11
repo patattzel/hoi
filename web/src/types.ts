@@ -227,6 +227,8 @@ export interface MailAccount {
   smtp_user?: string;
   is_cloudron_default: boolean;
   is_primary?: boolean;
+  auth_mode?: 'password' | 'cloudron_oidc';
+  aliases_json?: string[];
   last_synced_at: string | null;
   last_error: string | null;
   enabled: boolean;
@@ -241,6 +243,7 @@ export interface CloudronEmailAddonInfo {
   smtpHost: string;
   smtpPort?: number;
   discoveryApiEnabled: boolean;
+  appBridgeEnabled?: boolean;
 }
 
 export interface DiscoveredCloudronMailbox {
@@ -253,10 +256,13 @@ export interface DiscoveredCloudronMailbox {
 
 export interface CloudronMailboxesResponse {
   emailAddonEnabled: boolean;
+  appBridgeEnabled?: boolean;
+  bridgeActive?: boolean;
+  bridgeError?: string;
   domains: string[];
   imapHost: string;
   smtpHost: string;
-  discoverySource: 'cloudron-api' | 'oidc-profile';
+  discoverySource: 'cloudron-app-bridge' | 'cloudron-api' | 'oidc-profile';
   mailboxes: DiscoveredCloudronMailbox[];
   connectedAccounts: MailAccount[];
 }

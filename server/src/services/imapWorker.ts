@@ -3,6 +3,7 @@ import { DbClient } from '../db/client.js';
 import { config } from '../config.js';
 import { ingestRawMimeEmail } from './ingestion.js';
 import { decryptSecret } from './crypto.js';
+import { exchangeOidcToken } from './cloudronBridge.js';
 
 interface ImapAccountConfig {
   id: string;
@@ -12,6 +13,8 @@ interface ImapAccountConfig {
   secure: boolean;
   user: string;
   pass: string;
+  authMode: 'password' | 'cloudron_oidc';
+  isCloudronDefault: boolean;
   lastUid: number;
 }
 
@@ -95,27 +98,52 @@ export class ImapSyncWorker {
       imap_secure: boolean;
       imap_user: string;
       imap_pass: string;
+      auth_mode: string | null;
+      is_cloudron_default: boolean;
       last_uid: number;
     }>(
       filterUserId
-        ? `SELECT id, user_id, imap_host, imap_port, imap_secure, imap_user, imap_pass, last_uid
+        ? `SELECT id, user_id, imap_host, imap_port, imap_secure, imap_user, imap_pass,
+                  auth_mode, is_cloudron_default, last_uid
            FROM mail_accounts
-           WHERE user_id = $1 AND enabled = TRUE AND imap_host != '' AND imap_user != ''`
-        : `SELECT id, user_id, imap_host, imap_port, imap_secure, imap_user, imap_pass, last_uid
+           WHERE user_id = $1 AND enabled = TRUE AND imap_user != ''`
+        : `SELECT id, user_id, imap_host, imap_port, imap_secure, imap_user, imap_pass,
+                  auth_mode, is_cloudron_default, last_uid
            FROM mail_accounts
-           WHERE enabled = TRUE AND imap_host != '' AND imap_user != ''`,
+           WHERE enabled = TRUE AND imap_user != ''`,
       filterUserId ? [filterUserId] : []
     );
 
     for (const row of dbAccounts.rows) {
+      const authMode: 'password' | 'cloudron_oidc' =
+        row.auth_mode === 'cloudron_oidc' ? 'cloudron_oidc' : 'password';
+
+      // Always prefer live Cloudron runtime env vars for Cloudron-managed accounts
+      const host =
+        row.is_cloudron_default && config.cloudron.email.imapHost
+          ? config.cloudron.email.imapHost
+          : row.imap_host;
+      const port =
+        row.is_cloudron_default && config.cloudron.email.enabled
+          ? config.cloudron.email.imapPort
+          : row.imap_port;
+      const secure =
+        row.is_cloudron_default && config.cloudron.email.enabled
+          ? config.cloudron.email.imapSecure
+          : row.imap_secure;
+
+      if (!host) continue;
+
       result.push({
         id: row.id,
         userId: row.user_id,
-        host: row.imap_host,
-        port: row.imap_port,
-        secure: row.imap_secure,
+        host,
+        port,
+        secure,
         user: row.imap_user,
-        pass: decryptSecret(row.imap_pass),
+        pass: authMode === 'cloudron_oidc' ? '' : decryptSecret(row.imap_pass),
+        authMode,
+        isCloudronDefault: row.is_cloudron_default,
         lastUid: row.last_uid || 0,
       });
     }
@@ -134,6 +162,8 @@ export class ImapSyncWorker {
           secure: config.cloudron.imap.secure,
           user: config.cloudron.imap.user,
           pass: config.cloudron.imap.pass,
+          authMode: 'password',
+          isCloudronDefault: true,
           lastUid: 0,
         });
       }
@@ -142,25 +172,41 @@ export class ImapSyncWorker {
     return result;
   }
 
-  private async syncAccount(acc: ImapAccountConfig): Promise<number> {
+  private async syncAccount(acc: ImapAccountConfig, retriedFresh = false): Promise<number> {
+    const pass =
+      acc.authMode === 'cloudron_oidc'
+        ? await exchangeOidcToken(this.db, acc.userId, 'mail', { fresh: retriedFresh })
+        : acc.pass;
+
     const client = new ImapFlow({
       host: acc.host,
       port: acc.port,
       secure: acc.secure,
       auth: {
         user: acc.user,
-        pass: acc.pass,
+        pass,
       },
       tls: {
-        rejectUnauthorized: !config.cloudron.isCloudron,
+        rejectUnauthorized: !config.cloudron.isCloudron && !acc.isCloudronDefault,
       },
       logger: false,
+      connectionTimeout: 20_000,
+      greetingTimeout: 12_000,
     });
 
     let ingested = 0;
     let maxUid = acc.lastUid;
 
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (acc.authMode === 'cloudron_oidc' && !retriedFresh && /auth|login|credentials|command failed/i.test(msg)) {
+        return await this.syncAccount(acc, true);
+      }
+      throw err;
+    }
+
     try {
       const lock = await client.getMailboxLock('INBOX');
       try {

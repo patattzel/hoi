@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { DbClient } from '../db/client.js';
 import { config } from '../config.js';
 import { decryptSecret, encryptSecret } from './crypto.js';
+import { saveUserOidcTokens, syncBridgeMailboxesForUser } from './cloudronBridge.js';
 
 export interface AuthUser {
   id: string;
@@ -192,7 +193,9 @@ export async function buildOidcLoginUrl(res: Response): Promise<string> {
   url.searchParams.set('client_id', config.cloudron.oidc.clientId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', 'openid profile email');
+  // Request offline_access + prompt=consent (same as @cloudron/tegel) so Cloudron grants a refresh_token
+  url.searchParams.set('scope', 'openid profile email offline_access');
+  url.searchParams.set('prompt', 'consent');
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', pkce.challenge);
   url.searchParams.set('code_challenge_method', 'S256');
@@ -265,7 +268,11 @@ export async function handleOidcCallback(
   if (!tokenRes.ok) {
     throw Object.assign(new Error('OIDC token exchange failed'), { statusCode: 401 });
   }
-  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  const tokenJson = (await tokenRes.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+  };
   if (!tokenJson.access_token) {
     throw Object.assign(new Error('Missing access_token from OIDC provider'), { statusCode: 401 });
   }
@@ -290,7 +297,7 @@ export async function handleOidcCallback(
     `${profile.preferred_username || profile.sub}@${defaultDomain}`
   ).toLowerCase();
   const displayName = profile.name || profile.preferred_username || email.split('@')[0];
-  const oidcUsername = (profile.preferred_username || email.split('@')[0] || '').toLowerCase();
+  const oidcUsername = (profile.preferred_username || profile.sub || email.split('@')[0] || '').toLowerCase();
   const oidcGroups = Array.isArray(profile.groups)
     ? profile.groups.map((g) => String(g).trim()).filter(Boolean)
     : [];
@@ -342,6 +349,19 @@ export async function handleOidcCallback(
       [id]
     );
     user = created.rows[0];
+  }
+
+  // Persist OIDC access/refresh tokens (encrypted) so HOI can query Cloudron App Bridge & mint mail tokens
+  await saveUserOidcTokens(db, user.id, {
+    accessToken: tokenJson.access_token,
+    refreshToken: tokenJson.refresh_token || null,
+    expiresIn: tokenJson.expires_in || null,
+  });
+
+  // Immediately discover and provision all assigned Cloudron mailboxes via App Bridge (non-fatal fallback)
+  const bridgeSync = await syncBridgeMailboxesForUser(db, user);
+  if (!bridgeSync.ok && config.cloudron.isCloudron) {
+    console.warn('[HOI Cloudron Bridge] Initial mailbox sync note:', bridgeSync.error);
   }
 
   await createSession(db, user.id, res);

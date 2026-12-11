@@ -17,6 +17,10 @@ import {
 } from '../services/auth.js';
 import { encryptSecret } from '../services/crypto.js';
 import {
+  getAppBridgeOrigin,
+  syncBridgeMailboxesForUser,
+} from '../services/cloudronBridge.js';
+import {
   discoverAssignedMailboxes,
   verifyCloudronImapCredentials,
 } from '../services/cloudronMailboxes.js';
@@ -220,15 +224,24 @@ export function createApiRouter(
 
   router.get('/auth/me', async (req: AuthedRequest, res: Response, next) => {
     try {
+      const user = req.user!;
+      if (getAppBridgeOrigin() && user.oidc_sub) {
+        const bridgeSync = await syncBridgeMailboxesForUser(db, user);
+        if (bridgeSync.ok && bridgeSync.added > 0) {
+          void imapWorker.syncUserAccounts(user.id).catch(() => {});
+        }
+      }
+
       const accountsRes = await db.query(
-        `SELECT id, label, email_address, is_cloudron_default, is_primary, enabled, last_synced_at, last_error
+        `SELECT id, label, email_address, is_cloudron_default, is_primary,
+                auth_mode, aliases_json, enabled, last_synced_at, last_error
          FROM mail_accounts
          WHERE user_id = $1
          ORDER BY is_primary DESC, is_cloudron_default DESC, created_at ASC`,
-        [req.user!.id]
+        [user.id]
       );
       res.json({
-        user: req.user,
+        user,
         accounts: accountsRes.rows,
         cloudron: {
           isCloudron: config.cloudron.isCloudron,
@@ -243,6 +256,7 @@ export function createApiRouter(
             imapHost: config.cloudron.email.imapHost,
             smtpHost: config.cloudron.email.smtpHost,
             discoveryApiEnabled: config.cloudron.api.enabled,
+            appBridgeEnabled: Boolean(getAppBridgeOrigin()),
           },
           demoMode: config.demoMode,
         },
@@ -1527,7 +1541,7 @@ export function createApiRouter(
       const accounts = await db.query(
         `SELECT id, label, email_address, imap_host, imap_port, imap_secure, imap_user,
                 smtp_host, smtp_port, smtp_secure, smtp_user, is_cloudron_default, is_primary,
-                last_synced_at, last_error, enabled
+                auth_mode, aliases_json, last_synced_at, last_error, enabled
          FROM mail_accounts WHERE user_id = $1
          ORDER BY is_primary DESC, is_cloudron_default DESC, created_at DESC`,
         [req.user!.id]
@@ -1550,6 +1564,7 @@ export function createApiRouter(
             smtpHost: config.cloudron.email.smtpHost,
             smtpPort: config.cloudron.email.smtpPort,
             discoveryApiEnabled: config.cloudron.api.enabled,
+            appBridgeEnabled: Boolean(getAppBridgeOrigin()),
           },
           imapAddon: {
             enabled: config.cloudron.imap.enabled,
@@ -1573,16 +1588,33 @@ export function createApiRouter(
   router.get('/cloudron/mailboxes', async (req: AuthedRequest, res, next) => {
     try {
       const user = req.user!;
+      let bridgeActive = false;
+      let bridgeError: string | undefined;
+
+      if (getAppBridgeOrigin()) {
+        const bridgeSync = await syncBridgeMailboxesForUser(db, user);
+        if (bridgeSync.ok) {
+          bridgeActive = true;
+          if (bridgeSync.added > 0) {
+            void imapWorker.syncUserAccounts(user.id).catch(() => {});
+          }
+        } else {
+          bridgeError = bridgeSync.error;
+        }
+      }
+
       const connectedRes = await db.query<{
         id: string;
         label: string;
         email_address: string;
         is_primary: boolean;
         is_cloudron_default: boolean;
+        auth_mode: string;
+        aliases_json: string[];
         last_synced_at: string | null;
         last_error: string | null;
       }>(
-        `SELECT id, label, email_address, is_primary, is_cloudron_default, last_synced_at, last_error
+        `SELECT id, label, email_address, is_primary, is_cloudron_default, auth_mode, aliases_json, last_synced_at, last_error
          FROM mail_accounts
          WHERE user_id = $1
          ORDER BY is_primary DESC, created_at ASC`,
@@ -1597,12 +1629,33 @@ export function createApiRouter(
 
       res.json({
         emailAddonEnabled: config.cloudron.email.enabled,
+        appBridgeEnabled: Boolean(getAppBridgeOrigin()),
+        bridgeActive,
+        bridgeError,
         domains: config.cloudron.email.domains,
         imapHost: config.cloudron.email.imapHost,
         smtpHost: config.cloudron.email.smtpHost,
-        discoverySource: discovered.discoverySource,
+        discoverySource: bridgeActive ? 'cloudron-app-bridge' : discovered.discoverySource,
         mailboxes: discovered.mailboxes,
         connectedAccounts: connectedRes.rows,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/cloudron/mailboxes/refresh', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const bridgeSync = await syncBridgeMailboxesForUser(db, user);
+      const imapResult = await imapWorker.syncUserAccounts(user.id);
+      res.json({
+        ok: bridgeSync.ok,
+        bridgeMailboxes: bridgeSync.mailboxes.length,
+        added: bridgeSync.added,
+        bridgeError: bridgeSync.error,
+        syncedMessages: imapResult.synced,
+        errors: imapResult.errors,
       });
     } catch (err) {
       next(err);

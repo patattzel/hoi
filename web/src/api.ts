@@ -258,6 +258,18 @@ export const api = {
   cloudronMailboxes: () =>
     request<import('./types').CloudronMailboxesResponse>('/api/cloudron/mailboxes'),
 
+  refreshCloudronMailboxes: () =>
+    request<{
+      ok: boolean;
+      bridgeMailboxes: number;
+      added: number;
+      bridgeError?: string;
+      syncedMessages: number;
+      errors: string[];
+    }>('/api/cloudron/mailboxes/refresh', {
+      method: 'POST',
+    }),
+
   connectCloudronMailboxes: (payload: { mailboxes: string[]; password: string }) =>
     request<{
       ok: boolean;

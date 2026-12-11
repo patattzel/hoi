@@ -86,13 +86,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSync = async () => {
     setSyncing(true);
     try {
-      const res = await api.syncImap();
-      onToast(
-        res.errors.length > 0
-          ? `Sync-Hinweis: ${res.errors[0]}`
-          : `IMAP synchronisiert (${res.synced} neue Mails)`
-      );
-      load();
+      if (cloudronMb?.appBridgeEnabled) {
+        const res = await api.refreshCloudronMailboxes();
+        if (res.bridgeError && !res.ok) {
+          onToast(`Cloudron-Sync Hinweis: ${res.bridgeError}`);
+        } else if (res.errors.length > 0) {
+          onToast(`IMAP-Hinweis: ${res.errors[0]}`);
+        } else {
+          onToast(
+            `${res.bridgeMailboxes} Cloudron-Postfächer geprüft · ${res.syncedMessages} neue Mails`
+          );
+        }
+        onAccountsChanged?.();
+        load();
+      } else {
+        const res = await api.syncImap();
+        onToast(
+          res.errors.length > 0
+            ? `Sync-Hinweis: ${res.errors[0]}`
+            : `IMAP synchronisiert (${res.synced} neue Mails)`
+        );
+        load();
+      }
     } finally {
       setSyncing(false);
     }
@@ -183,8 +198,161 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   if (!data) return null;
   const cr = data.cloudron;
   const emailAddon = cr.emailAddon;
+  const bridgeActive = Boolean(cloudronMb?.bridgeActive);
   const discoveredEmails = new Set((cloudronMb?.mailboxes || []).map((m) => m.email));
   const customSelected = selectedMailboxes.filter((e) => !discoveredEmails.has(e));
+
+  const manualCloudronForm = (
+    <form style={{ padding: bridgeActive ? '16px 0 0' : 22 }} onSubmit={handleConnectCloudron}>
+      <p style={{ margin: '0 0 14px', color: 'var(--ink-2)', fontSize: 13.5, lineHeight: 1.55 }}>
+        Verbinde persönliche oder Gruppen-Postfächer manuell über dein Cloudron-Passwort bzw.
+        Cloudron E-Mail-App-Passwort (falls deine Cloudron-Version App Bridge / Token Exchange noch
+        nicht unterstützt).
+      </p>
+
+      {connectError && (
+        <div
+          className="badge badge-clay"
+          style={{ display: 'block', padding: '8px 11px', marginBottom: 14, whiteSpace: 'normal' }}
+        >
+          {connectError}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+        {(cloudronMb?.mailboxes || []).map((mb) => {
+          const checked = selectedMailboxes.includes(mb.email);
+          return (
+            <label
+              key={mb.email}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '9px 12px',
+                borderRadius: 'var(--r-sm)',
+                border: `1px solid ${checked ? 'var(--cobalt)' : 'var(--hairline)'}`,
+                background: checked ? 'var(--cobalt-wash)' : 'var(--surface-2)',
+                cursor: 'pointer',
+                fontSize: 13.5,
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleMailbox(mb.email)}
+                />
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{mb.email}</span>
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {mb.ownerType === 'group' && <span className="badge">Gruppe</span>}
+                {mb.ownerType === 'oidc' && <span className="badge">OIDC-Konto</span>}
+                {mb.connected && (
+                  <span className="badge badge-sage">
+                    <Check size={11} /> Verbunden
+                  </span>
+                )}
+              </span>
+            </label>
+          );
+        })}
+
+        {customSelected.map((email) => (
+          <label
+            key={email}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '9px 12px',
+              borderRadius: 'var(--r-sm)',
+              border: '1px solid var(--cobalt)',
+              background: 'var(--cobalt-wash)',
+              cursor: 'pointer',
+              fontSize: 13.5,
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <input type="checkbox" checked onChange={() => toggleMailbox(email)} />
+              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{email}</span>
+            </span>
+            <span className="badge">Zusätzlich</span>
+          </label>
+        ))}
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: emailAddon.domains.length > 0 ? '1fr auto auto' : '1fr auto',
+          gap: 8,
+          marginBottom: 14,
+        }}
+      >
+        <input
+          placeholder={
+            emailAddon.domains.length > 0
+              ? 'Weiteres zugeteiltes Postfach (z. B. info oder volle Adresse)'
+              : 'Weiteres zugeteiltes Postfach (z. B. info@deinedomain.ch)'
+          }
+          value={extraLocalPart}
+          onChange={(e) => setExtraLocalPart(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleAddExtraMailbox();
+            }
+          }}
+        />
+        {emailAddon.domains.length > 0 && (
+          <select
+            value={extraDomain}
+            onChange={(e) => setExtraDomain(e.target.value)}
+            style={{ width: 'auto' }}
+          >
+            {emailAddon.domains.map((d) => (
+              <option key={d} value={d}>
+                @{d}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="button" className="btn btn-sm" onClick={handleAddExtraMailbox}>
+          <Plus size={13} /> Hinzufügen
+        </button>
+      </div>
+
+      <div className="field" style={{ marginBottom: 14 }}>
+        <label>Cloudron-Passwort oder Cloudron E-Mail-App-Passwort</label>
+        <input
+          type="password"
+          required
+          placeholder="Wird verschlüsselt (AES-256-GCM) gespeichert"
+          value={cloudronPassword}
+          onChange={(e) => setCloudronPassword(e.target.value)}
+        />
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <button
+          type="submit"
+          className="btn btn-primary btn-sm"
+          disabled={connectingCloudron || !cloudronPassword}
+        >
+          <ShieldCheck size={14} />
+          {connectingCloudron
+            ? 'Prüfe & verbinde…'
+            : `Ausgewählte Postfächer verbinden (${selectedMailboxes.length})`}
+        </button>
+        <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+          Bei 2FA in Cloudron nutze ein Cloudron E-Mail-App-Passwort (Profil → E-Mail-App-Passwörter).
+        </span>
+      </div>
+    </form>
+  );
 
   return (
     <div>
@@ -196,7 +364,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={handleSync} disabled={syncing}>
-          <RefreshCw size={13} /> {syncing ? 'Synchronisiere…' : 'Postfächer abrufen'}
+          <RefreshCw size={13} /> {syncing ? 'Synchronisiere…' : 'Postfächer & Mails abrufen'}
         </button>
       </div>
 
@@ -217,15 +385,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
         <div className="status-tile">
-          <div className="status-tile-label">Cloudron Mailserver</div>
+          <div className="status-tile-label">Cloudron App Bridge</div>
           <div className="status-tile-val">
-            <span className={emailAddon.enabled || cr.imapAddon.enabled ? 'dot-green' : 'dot-muted'} />
-            {emailAddon.enabled
-              ? emailAddon.domains.length > 0
-                ? `${emailAddon.domains.length} Domain${emailAddon.domains.length === 1 ? '' : 's'}`
-                : emailAddon.imapHost
-              : cr.imapAddon.enabled
-              ? cr.imapAddon.toAddress
+            <span className={bridgeActive ? 'dot-green' : 'dot-muted'} />
+            {bridgeActive
+              ? 'Passwortlos aktiv'
+              : emailAddon.appBridgeEnabled
+              ? 'OIDC-Login erneuern'
+              : emailAddon.enabled
+              ? emailAddon.imapHost
               : 'Lokal / Demo'}
           </div>
         </div>
@@ -240,167 +408,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Cloudron 1-step multi-mailbox connect card */}
+      {/* Cloudron Automatic SSO Mailbox Discovery Card */}
       <div className="imbox-top-bar" style={{ marginTop: 22 }}>
         <span className="section-label">
           <Mail size={13} style={{ verticalAlign: '-2px', marginRight: 6 }} />
-          Cloudron-Postfächer verbinden
+          Cloudron-Postfächer (Automatisch via OIDC)
         </span>
-        {cloudronMb?.discoverySource === 'cloudron-api' && (
-          <span className="badge badge-sage">Automatisch via Cloudron erkannt</span>
+        {bridgeActive && <span className="badge badge-sage">App Bridge aktiv (Passwortlos)</span>}
+        {!bridgeActive && cloudronMb?.discoverySource === 'cloudron-api' && (
+          <span className="badge badge-sage">Via Cloudron API erkannt</span>
         )}
       </div>
 
-      <form className="sheet" style={{ padding: 22 }} onSubmit={handleConnectCloudron}>
-        <p style={{ margin: '0 0 14px', color: 'var(--ink-2)', fontSize: 13.5, lineHeight: 1.55 }}>
-          Verbinde alle persönlichen und Gruppen-Postfächer, die deinem Cloudron-Benutzer zugeteilt
-          sind. IMAP- und SMTP-Server werden automatisch aus Cloudron übernommen – Cloudron prüft
-          beim Verbinden direkt deine Postfach-Berechtigung.
-        </p>
-
-        {connectError && (
-          <div
-            className="badge badge-clay"
-            style={{ display: 'block', padding: '8px 11px', marginBottom: 14, whiteSpace: 'normal' }}
-          >
-            {connectError}
+      <section className="sheet">
+        {bridgeActive ? (
+          <div style={{ padding: 22 }}>
+            <p style={{ margin: '0 0 12px', color: 'var(--ink-2)', fontSize: 13.5, lineHeight: 1.55 }}>
+              Alle dir in Cloudron zugeteilten persönlichen und Gruppen-Postfächer werden
+              automatisch über die <strong>Cloudron App Bridge</strong> &amp;{' '}
+              <strong>OIDC Token Exchange</strong> (<code>urn:cloudron:mail</code>) ausgelesen und
+              ohne Passwort synchronisiert.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleSync}
+                disabled={syncing}
+              >
+                <RefreshCw size={13} /> {syncing ? 'Aktualisiere…' : 'Postfächer aus Cloudron aktualisieren'}
+              </button>
+            </div>
+            <details style={{ marginTop: 14 }}>
+              <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--ink-3)' }}>
+                Manuell mit Cloudron-Passwort verbinden (Fallback)
+              </summary>
+              {manualCloudronForm}
+            </details>
           </div>
-        )}
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
-          {(cloudronMb?.mailboxes || []).map((mb) => {
-            const checked = selectedMailboxes.includes(mb.email);
-            return (
-              <label
-                key={mb.email}
+        ) : (
+          <>
+            {cloudronMb?.appBridgeEnabled && cloudronMb?.bridgeError && (
+              <div
                 style={{
+                  padding: '14px 22px',
+                  borderBottom: '1px solid var(--hairline)',
+                  background: 'var(--cobalt-wash)',
+                  fontSize: 13,
+                  lineHeight: 1.5,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '9px 12px',
-                  borderRadius: 'var(--r-sm)',
-                  border: `1px solid ${checked ? 'var(--cobalt)' : 'var(--hairline)'}`,
-                  background: checked ? 'var(--cobalt-wash)' : 'var(--surface-2)',
-                  cursor: 'pointer',
-                  fontSize: 13.5,
+                  gap: 12,
+                  flexWrap: 'wrap',
                 }}
               >
-                <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleMailbox(mb.email)}
-                  />
-                  <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{mb.email}</span>
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  {mb.ownerType === 'group' && <span className="badge">Gruppe</span>}
-                  {mb.ownerType === 'oidc' && <span className="badge">OIDC-Konto</span>}
-                  {mb.connected && (
-                    <span className="badge badge-sage">
-                      <Check size={11} /> Verbunden
-                    </span>
-                  )}
-                </span>
-              </label>
-            );
-          })}
-
-          {customSelected.map((email) => (
-            <label
-              key={email}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                padding: '9px 12px',
-                borderRadius: 'var(--r-sm)',
-                border: '1px solid var(--cobalt)',
-                background: 'var(--cobalt-wash)',
-                cursor: 'pointer',
-                fontSize: 13.5,
-              }}
-            >
-              <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                <input type="checkbox" checked onChange={() => toggleMailbox(email)} />
-                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{email}</span>
-              </span>
-              <span className="badge">Zusätzlich</span>
-            </label>
-          ))}
-        </div>
-
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: emailAddon.domains.length > 0 ? '1fr auto auto' : '1fr auto',
-            gap: 8,
-            marginBottom: 14,
-          }}
-        >
-          <input
-            placeholder={
-              emailAddon.domains.length > 0
-                ? 'Weiteres zugeteiltes Postfach (z. B. info oder volle Adresse)'
-                : 'Weiteres zugeteiltes Postfach (z. B. info@deinedomain.ch)'
-            }
-            value={extraLocalPart}
-            onChange={(e) => setExtraLocalPart(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleAddExtraMailbox();
-              }
-            }}
-          />
-          {emailAddon.domains.length > 0 && (
-            <select
-              value={extraDomain}
-              onChange={(e) => setExtraDomain(e.target.value)}
-              style={{ width: 'auto' }}
-            >
-              {emailAddon.domains.map((d) => (
-                <option key={d} value={d}>
-                  @{d}
-                </option>
-              ))}
-            </select>
-          )}
-          <button type="button" className="btn btn-sm" onClick={handleAddExtraMailbox}>
-            <Plus size={13} /> Hinzufügen
-          </button>
-        </div>
-
-        <div className="field" style={{ marginBottom: 14 }}>
-          <label>Cloudron-Passwort oder Cloudron E-Mail-App-Passwort</label>
-          <input
-            type="password"
-            required
-            placeholder="Wird verschlüsselt (AES-256-GCM) gespeichert"
-            value={cloudronPassword}
-            onChange={(e) => setCloudronPassword(e.target.value)}
-          />
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <button
-            type="submit"
-            className="btn btn-primary btn-sm"
-            disabled={connectingCloudron || !cloudronPassword}
-          >
-            <ShieldCheck size={14} />
-            {connectingCloudron
-              ? 'Prüfe & verbinde…'
-              : `Ausgewählte Postfächer verbinden (${selectedMailboxes.length})`}
-          </button>
-          <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
-            Tipp: Bei aktivierter 2FA in Cloudron nutze ein Cloudron E-Mail-App-Passwort (Profil →
-            E-Mail-App-Passwörter).
-          </span>
-        </div>
-      </form>
+                <div>
+                  <strong>Automatischer Cloudron-Postfach-Abruf:</strong>{' '}
+                  <span style={{ color: 'var(--ink-2)' }}>{cloudronMb.bridgeError}</span>
+                </div>
+                {cr.oidcEnabled && (
+                  <a href="/api/auth/oidc/login" className="btn btn-primary btn-xs">
+                    <ShieldCheck size={12} /> Neu mit Cloudron anmelden
+                  </a>
+                )}
+              </div>
+            )}
+            {manualCloudronForm}
+          </>
+        )}
+      </section>
 
       <div className="imbox-top-bar" style={{ marginTop: 22 }}>
         <span className="section-label">Verbundene Postfächer ({data.accounts.length})</span>
@@ -522,20 +599,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {data.accounts.length === 0 ? (
           <div style={{ padding: 20, color: 'var(--ink-3)', fontSize: 13.5 }}>
-            Noch keine Postfächer verbunden. Wähle oben dein Cloudron-Postfach aus oder verbinde
-            ein externes IMAP/SMTP-Konto.
+            Noch keine Postfächer verbunden. Melde dich mit Cloudron OIDC an oder verbinde oben dein
+            Postfach.
           </div>
         ) : (
           data.accounts.map((acc) => (
             <div key={acc.id} className="paper-row" style={{ cursor: 'default' }}>
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 600, fontSize: 14 }}>{acc.label}</span>
                   {acc.is_primary && <span className="badge badge-sage">Standard-Absender</span>}
-                  {acc.is_cloudron_default && <span className="badge">Cloudron</span>}
+                  {acc.auth_mode === 'cloudron_oidc' ? (
+                    <span className="badge badge-sage">Cloudron SSO</span>
+                  ) : acc.is_cloudron_default ? (
+                    <span className="badge">Cloudron</span>
+                  ) : null}
                 </div>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-3)' }}>
                   {acc.email_address}
+                  {acc.aliases_json && acc.aliases_json.length > 0
+                    ? ` · Aliase: ${acc.aliases_json.join(', ')}`
+                    : ''}
                   {acc.imap_host ? ` · IMAP ${acc.imap_host}:${acc.imap_port}` : ''}
                   {acc.last_error ? ` · Fehler: ${acc.last_error}` : ''}
                 </div>
@@ -556,18 +640,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <Star size={12} /> Standard
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-icon btn-ghost"
-                  title="Postfach trennen"
-                  onClick={async () => {
-                    await api.deleteMailAccount(acc.id);
-                    onAccountsChanged?.();
-                    load();
-                  }}
-                >
-                  <Trash2 size={13} />
-                </button>
+                {acc.auth_mode !== 'cloudron_oidc' && (
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-ghost"
+                    title="Postfach trennen"
+                    onClick={async () => {
+                      await api.deleteMailAccount(acc.id);
+                      onAccountsChanged?.();
+                      load();
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
               </div>
             </div>
           ))

@@ -1,3 +1,8 @@
+[1.0.1]
+* Automatische, passwortlose Erkennung aller zugeteilten Cloudron-Postfächer (persönlich, Gruppen & Aliase) über die Cloudron App Bridge (`/user/mailboxes`)
+* Passwortloser IMAP- und SMTP-Zugriff über OIDC RFC 8693 Token Exchange (`urn:cloudron:mail`) inkl. `offline_access` Refresh-Token — identisch zu Cloudron Mail (`s42/mail`)
+* Cloudron 9.1+ & 10.x Manifest-Kompatibilität (ohne `packageUrl`-Konflikt)
+
 [1.0.0]
 * Erste Veröffentlichung von HOI als Cloudron Community App
 * Vollständiger HEY- & Fizzy-inspirierter E-Mail-Workflow (Screener, Imbox, Feed, Paper Trail, Focus & Reply, Set Aside, Bubble Up, Spy-Pixel-Blocker, Notes, Clips, Files, HOI World)

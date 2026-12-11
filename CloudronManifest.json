@@ -6,7 +6,7 @@
   "changelog": "file://CHANGELOG",
   "postInstallMessage": "file://POSTINSTALL.md",
   "tagline": "Ruhige, selbst gehostete E-Mail & Kalender – mit Screener, Spy-Pixel-Blocker & Cloudron OIDC",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "manifestVersion": 2,
   "healthCheckPath": "/api/health",
   "httpPort": 3000,

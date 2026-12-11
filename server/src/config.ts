@@ -37,6 +37,10 @@ export interface HoiConfig {
       origin: string;
       token: string;
     };
+    appBridge: {
+      enabled: boolean;
+      origin: string;
+    };
     imap: {
       enabled: boolean;
       host: string;
@@ -123,19 +127,22 @@ function loadConfig(): HoiConfig {
     null;
 
   // Official Cloudron `email` addon (multi-user webmail)
+  // Matches s42/mail: CLOUDRON_EMAIL_IMAP_PORT uses secure=false on Cloudron internal network; IMAPS uses TLS
   const emailImapHost = process.env.CLOUDRON_EMAIL_IMAP_SERVER || '';
   const emailImapsPort = Number(process.env.CLOUDRON_EMAIL_IMAPS_PORT || 0);
   const emailImapPlainPort = Number(process.env.CLOUDRON_EMAIL_IMAP_PORT || 0);
-  const emailImapSecure = Boolean(emailImapsPort && !emailImapPlainPort) || Boolean(emailImapsPort);
-  const emailImapEffectivePort = emailImapsPort || emailImapPlainPort || 993;
+  const emailImapSecure = emailImapPlainPort
+    ? false
+    : Boolean(emailImapsPort) || !isCloudron;
+  const emailImapEffectivePort = emailImapPlainPort || emailImapsPort || 993;
 
   const emailSmtpHost = process.env.CLOUDRON_EMAIL_SMTP_SERVER || '';
   const emailSmtpPlainPort = Number(process.env.CLOUDRON_EMAIL_SMTP_PORT || 0);
   const emailSmtpsPort = Number(process.env.CLOUDRON_EMAIL_SMTPS_PORT || 0);
   const emailStarttlsPort = Number(process.env.CLOUDRON_EMAIL_STARTTLS_PORT || 0);
-  // Per Cloudron docs: CLOUDRON_EMAIL_SMTP_PORT is internal plain SMTP (fastest/no cert friction), SMTPS is TLS
+  // Per Cloudron docs & s42/mail: CLOUDRON_EMAIL_SMTP_PORT uses secure=false
   const emailSmtpSecure = Boolean(!emailSmtpPlainPort && emailSmtpsPort);
-  const emailSmtpEffectivePort = emailSmtpPlainPort || emailSmtpsPort || emailStarttlsPort || 2525;
+  const emailSmtpEffectivePort = emailSmtpPlainPort || emailSmtpsPort || emailStarttlsPort || 587;
 
   const emailDomain = process.env.CLOUDRON_EMAIL_DOMAIN || '';
   const rawEmailDomains = (process.env.CLOUDRON_EMAIL_DOMAINS || '')
@@ -188,6 +195,12 @@ function loadConfig(): HoiConfig {
   const cloudronApiOrigin = (process.env.CLOUDRON_API_ORIGIN || derivedApiOrigin).replace(/\/$/, '');
   const cloudronApiToken = (process.env.CLOUDRON_API_TOKEN || '').trim();
 
+  // Cloudron App Bridge (used by s42/mail via @cloudron/tegel for passwordless mailbox discovery & RFC 8693 token exchange)
+  const appBridgeOrigin = (
+    process.env.CLOUDRON_APP_BRIDGE_ORIGIN ||
+    (isCloudron ? 'http://172.18.0.1:3006' : '')
+  ).replace(/\/$/, '');
+
   const demoModeEnv = process.env.HOI_DEMO_MODE;
   const demoMode =
     demoModeEnv !== undefined
@@ -228,6 +241,10 @@ function loadConfig(): HoiConfig {
         enabled: Boolean(cloudronApiOrigin && cloudronApiToken),
         origin: cloudronApiOrigin,
         token: cloudronApiToken,
+      },
+      appBridge: {
+        enabled: Boolean(appBridgeOrigin),
+        origin: appBridgeOrigin,
       },
       imap: {
         enabled: Boolean(imapHost && imapUser && imapPass),

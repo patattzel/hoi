@@ -1,3 +1,4 @@
+import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -8,6 +9,12 @@ import { getDb, resetDbForTests } from './db/client.js';
 import { runMigrations } from './db/schema.js';
 import { createPkcePair, getOrCreateDefaultUser } from './services/auth.js';
 import { decryptSecret, encryptSecret } from './services/crypto.js';
+import {
+  clearBridgeTokenCache,
+  exchangeOidcToken,
+  saveUserOidcTokens,
+  syncBridgeMailboxesForUser,
+} from './services/cloudronBridge.js';
 import {
   formatComposedTextToHtml,
   sanitizeEmailHtml,
@@ -525,5 +532,147 @@ test('Cloudron multi-mailbox discovery, connect, encrypted storage & primary swi
     await db.close();
   }
 });
+
+test('Cloudron App Bridge /user/mailboxes & RFC 8693 OIDC token exchange (urn:cloudron:mail)', async () => {
+  resetDbForTests();
+  clearBridgeTokenCache();
+  const db = await getDb();
+  await runMigrations(db);
+  const user = await getOrCreateDefaultUser(db);
+
+  let bridgeMailboxes = [
+    {
+      name: 'pat',
+      domain: 'example.ch',
+      aliases: [{ name: 'hallo', domain: 'example.ch' }],
+    },
+    {
+      name: 'support',
+      domain: 'team.ch',
+      aliases: [],
+    },
+  ];
+
+  const exchangedAudiences: string[] = [];
+
+  // Mock Cloudron OIDC + App Bridge server
+  const mockServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    if (url === '/openid/.well-known/openid-configuration') {
+      const addr = mockServer.address();
+      const origin = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          issuer: `${origin}/openid`,
+          token_endpoint: `${origin}/openid/token`,
+        })
+      );
+      return;
+    }
+
+    if (url === '/openid/token' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      const grantType = params.get('grant_type');
+      const resource = params.get('resource') || '';
+      assert.equal(grantType, 'urn:ietf:params:oauth:grant-type:token-exchange');
+      exchangedAudiences.push(resource);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: resource === 'urn:cloudron:mail' ? 'mail-jwt-token-xyz' : 'bridge-jwt-token-abc',
+          expires_in: 600,
+        })
+      );
+      return;
+    }
+
+    if (url === '/user/mailboxes' && req.method === 'GET') {
+      assert.equal(req.headers.authorization, 'Bearer bridge-jwt-token-abc');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ mailboxes: bridgeMailboxes }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const addr = mockServer.address();
+  assert.ok(addr && typeof addr === 'object');
+  const origin = `http://127.0.0.1:${addr.port}`;
+
+  const prevEnv = {
+    CLOUDRON_OIDC_ISSUER: process.env.CLOUDRON_OIDC_ISSUER,
+    CLOUDRON_OIDC_DISCOVERY_URL: process.env.CLOUDRON_OIDC_DISCOVERY_URL,
+    CLOUDRON_OIDC_CLIENT_ID: process.env.CLOUDRON_OIDC_CLIENT_ID,
+    CLOUDRON_OIDC_CLIENT_SECRET: process.env.CLOUDRON_OIDC_CLIENT_SECRET,
+    CLOUDRON_APP_BRIDGE_ORIGIN: process.env.CLOUDRON_APP_BRIDGE_ORIGIN,
+  };
+
+  process.env.CLOUDRON_OIDC_ISSUER = `${origin}/openid`;
+  process.env.CLOUDRON_OIDC_DISCOVERY_URL = `${origin}/openid/.well-known/openid-configuration`;
+  process.env.CLOUDRON_OIDC_CLIENT_ID = 'hoi-test-client';
+  process.env.CLOUDRON_OIDC_CLIENT_SECRET = 'hoi-test-secret';
+  process.env.CLOUDRON_APP_BRIDGE_ORIGIN = origin;
+
+  try {
+    await saveUserOidcTokens(db, user.id, {
+      accessToken: 'user-oidc-access-token',
+      refreshToken: 'user-oidc-refresh-token',
+      expiresIn: 3600,
+    });
+
+    // 1. Exchange mail token (urn:cloudron:mail)
+    const mailToken = await exchangeOidcToken(db, user.id, 'mail');
+    assert.equal(mailToken, 'mail-jwt-token-xyz');
+
+    // 2. Auto-discover & sync assigned Cloudron mailboxes from App Bridge
+    const sync1 = await syncBridgeMailboxesForUser(db, user);
+    assert.equal(sync1.ok, true);
+    assert.equal(sync1.added, 2);
+    assert.equal(sync1.mailboxes.length, 2);
+    assert.ok(exchangedAudiences.includes('urn:cloudron:mail'));
+    assert.ok(exchangedAudiences.includes(origin));
+
+    const accounts1 = await db.query<{
+      email_address: string;
+      auth_mode: string;
+      aliases_json: string[];
+    }>(`SELECT email_address, auth_mode, aliases_json FROM mail_accounts WHERE user_id = $1 ORDER BY email_address`, [
+      user.id,
+    ]);
+    assert.equal(accounts1.rows.length, 2);
+    assert.equal(accounts1.rows[0].email_address, 'pat@example.ch');
+    assert.equal(accounts1.rows[0].auth_mode, 'cloudron_oidc');
+    assert.deepEqual(accounts1.rows[0].aliases_json, ['hallo@example.ch']);
+    assert.equal(accounts1.rows[1].email_address, 'support@team.ch');
+
+    // 3. Remove support@team.ch from Cloudron -> stale cloudron_oidc row is cleaned up
+    bridgeMailboxes = [bridgeMailboxes[0]];
+    const sync2 = await syncBridgeMailboxesForUser(db, user);
+    assert.equal(sync2.ok, true);
+    const accounts2 = await db.query<{ email_address: string }>(
+      `SELECT email_address FROM mail_accounts WHERE user_id = $1`,
+      [user.id]
+    );
+    assert.deepEqual(
+      accounts2.rows.map((r) => r.email_address),
+      ['pat@example.ch']
+    );
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    clearBridgeTokenCache();
+    mockServer.close();
+    await db.close();
+  }
+});
+
 
 
