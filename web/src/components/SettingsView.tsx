@@ -1,21 +1,35 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import type { SettingsResponse, User } from '../types';
+import { Check, Mail, Plus, RefreshCw, ShieldCheck, Star, Trash2 } from 'lucide-react';
+import type { CloudronMailboxesResponse, SettingsResponse, User } from '../types';
 import { api } from '../api';
 
 interface SettingsViewProps {
   onUserUpdated: (user: User) => void;
+  onAccountsChanged?: () => void;
   onToast: (msg: string) => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToast }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  onUserUpdated,
+  onAccountsChanged,
+  onToast,
+}) => {
   const [data, setData] = useState<SettingsResponse | null>(null);
+  const [cloudronMb, setCloudronMb] = useState<CloudronMailboxesResponse | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [signature, setSignature] = useState('');
   const [spyBlocking, setSpyBlocking] = useState(true);
   const [worldTitle, setWorldTitle] = useState('');
   const [worldBio, setWorldBio] = useState('');
   const [syncing, setSyncing] = useState(false);
+
+  // Cloudron 1-step mailbox connect state
+  const [selectedMailboxes, setSelectedMailboxes] = useState<string[]>([]);
+  const [extraLocalPart, setExtraLocalPart] = useState('');
+  const [extraDomain, setExtraDomain] = useState('');
+  const [cloudronPassword, setCloudronPassword] = useState('');
+  const [connectingCloudron, setConnectingCloudron] = useState(false);
+  const [connectError, setConnectError] = useState('');
 
   const [showAddAcc, setShowAddAcc] = useState(false);
   const [accForm, setAccForm] = useState({
@@ -32,13 +46,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
   });
 
   const load = () => {
-    void api.settings().then((res) => {
+    void Promise.all([api.settings(), api.cloudronMailboxes()]).then(([res, mb]) => {
       setData(res);
+      setCloudronMb(mb);
       setDisplayName(res.user.display_name);
       setSignature(res.user.signature);
       setSpyBlocking(res.user.spy_pixel_blocking);
       setWorldTitle(res.user.world_title);
       setWorldBio(res.user.world_bio);
+      if (mb.domains.length > 0) {
+        setExtraDomain((prev) => prev || mb.domains[0]);
+      }
+      setSelectedMailboxes((prev) => {
+        if (prev.length > 0) return prev;
+        const unconnected = mb.mailboxes.filter((m) => !m.connected).map((m) => m.email);
+        if (unconnected.length > 0) return unconnected;
+        return mb.mailboxes.length > 0 ? [mb.mailboxes[0].email] : [res.user.email];
+      });
     });
   };
 
@@ -74,6 +98,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
     }
   };
 
+  const toggleMailbox = (email: string) => {
+    setSelectedMailboxes((prev) =>
+      prev.includes(email) ? prev.filter((e) => e !== email) : [...prev, email]
+    );
+  };
+
+  const handleAddExtraMailbox = () => {
+    const raw = extraLocalPart.trim().toLowerCase();
+    if (!raw) return;
+    const full = raw.includes('@') ? raw : extraDomain ? `${raw}@${extraDomain}` : raw;
+    if (!full.includes('@')) {
+      setConnectError('Bitte eine vollständige E-Mail-Adresse eingeben.');
+      return;
+    }
+    setConnectError('');
+    setSelectedMailboxes((prev) => (prev.includes(full) ? prev : [...prev, full]));
+    setExtraLocalPart('');
+  };
+
+  const handleConnectCloudron = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setConnectError('');
+    const list = [...selectedMailboxes];
+    if (extraLocalPart.trim()) {
+      const raw = extraLocalPart.trim().toLowerCase();
+      const full = raw.includes('@') ? raw : extraDomain ? `${raw}@${extraDomain}` : raw;
+      if (full.includes('@') && !list.includes(full)) {
+        list.push(full);
+      }
+    }
+    if (list.length === 0) {
+      setConnectError('Bitte mindestens ein Postfach auswählen oder eingeben.');
+      return;
+    }
+    setConnectingCloudron(true);
+    try {
+      const res = await api.connectCloudronMailboxes({
+        mailboxes: list,
+        password: cloudronPassword,
+      });
+      setCloudronPassword('');
+      setExtraLocalPart('');
+      if (res.failed.length > 0) {
+        setConnectError(res.failed.map((f) => `${f.email}: ${f.error}`).join(' · '));
+      }
+      if (res.connected.length > 0) {
+        onToast(
+          res.connected.length === 1
+            ? `Cloudron-Postfach ${res.connected[0].email_address} verbunden`
+            : `${res.connected.length} Cloudron-Postfächer verbunden`
+        );
+        onAccountsChanged?.();
+        load();
+      }
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : 'Verbindung fehlgeschlagen');
+    } finally {
+      setConnectingCloudron(false);
+    }
+  };
+
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     await api.addMailAccount(accForm);
@@ -91,11 +176,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
       smtp_pass: '',
     });
     onToast('IMAP/SMTP-Postfach verbunden');
+    onAccountsChanged?.();
     load();
   };
 
   if (!data) return null;
   const cr = data.cloudron;
+  const emailAddon = cr.emailAddon;
+  const discoveredEmails = new Set((cloudronMb?.mailboxes || []).map((m) => m.email));
+  const customSelected = selectedMailboxes.filter((e) => !discoveredEmails.has(e));
 
   return (
     <div>
@@ -103,11 +192,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
         <div className="page-title-wrap">
           <h1>Einstellungen & Cloudron</h1>
           <p className="page-subtitle">
-            Profil, Spy-Pixel-Schutz, Cloudron-Addons und verbundene Postfächer.
+            Cloudron OIDC, zugeteilte Postfächer, Spy-Pixel-Schutz und Profil.
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={handleSync} disabled={syncing}>
-          <RefreshCw size={13} /> {syncing ? 'Synchronisiere…' : 'IMAP abrufen'}
+          <RefreshCw size={13} /> {syncing ? 'Synchronisiere…' : 'Postfächer abrufen'}
         </button>
       </div>
 
@@ -121,87 +210,206 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
           </div>
         </div>
         <div className="status-tile">
-          <div className="status-tile-label">Cloudron recvmail</div>
-          <div className="status-tile-val">
-            <span className={cr.imapAddon.enabled ? 'dot-green' : 'dot-muted'} />
-            {cr.imapAddon.enabled ? cr.imapAddon.toAddress : 'Lokal inaktiv'}
-          </div>
-        </div>
-        <div className="status-tile">
-          <div className="status-tile-label">Cloudron sendmail</div>
-          <div className="status-tile-val">
-            <span className={cr.smtpAddon.enabled ? 'dot-green' : 'dot-muted'} />
-            {cr.smtpAddon.enabled ? cr.smtpAddon.from : 'Lokal / Demo'}
-          </div>
-        </div>
-        <div className="status-tile">
           <div className="status-tile-label">Cloudron OIDC</div>
           <div className="status-tile-val">
             <span className={cr.oidcEnabled ? 'dot-green' : 'dot-muted'} />
-            {cr.oidcEnabled ? 'Aktiv' : 'Lokale Sitzung'}
+            {cr.oidcEnabled ? 'Aktiv (SSO)' : 'Lokale Sitzung'}
+          </div>
+        </div>
+        <div className="status-tile">
+          <div className="status-tile-label">Cloudron Mailserver</div>
+          <div className="status-tile-val">
+            <span className={emailAddon.enabled || cr.imapAddon.enabled ? 'dot-green' : 'dot-muted'} />
+            {emailAddon.enabled
+              ? emailAddon.domains.length > 0
+                ? `${emailAddon.domains.length} Domain${emailAddon.domains.length === 1 ? '' : 's'}`
+                : emailAddon.imapHost
+              : cr.imapAddon.enabled
+              ? cr.imapAddon.toAddress
+              : 'Lokal / Demo'}
+          </div>
+        </div>
+        <div className="status-tile">
+          <div className="status-tile-label">Deine Postfächer</div>
+          <div className="status-tile-val">
+            <span className={data.accounts.length > 0 ? 'dot-green' : 'dot-muted'} />
+            {data.accounts.length === 0
+              ? 'Noch keines verbunden'
+              : `${data.accounts.length} verbunden`}
           </div>
         </div>
       </div>
 
-      <form className="sheet" style={{ padding: 22 }} onSubmit={handleSaveProfile}>
-        <h2 style={{ margin: '0 0 14px', fontSize: 16.5, fontWeight: 700 }}>
-          Profil, Datenschutz & HOI World
-        </h2>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
-          <div className="field">
-            <label>Anzeigename</label>
-            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>E-Mail-Signatur</label>
-            <textarea
-              rows={3}
-              value={signature}
-              onChange={(e) => setSignature(e.target.value)}
-            />
-          </div>
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 9,
-              cursor: 'pointer',
-              fontSize: 14,
-              fontWeight: 500,
-            }}
+      {/* Cloudron 1-step multi-mailbox connect card */}
+      <div className="imbox-top-bar" style={{ marginTop: 22 }}>
+        <span className="section-label">
+          <Mail size={13} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+          Cloudron-Postfächer verbinden
+        </span>
+        {cloudronMb?.discoverySource === 'cloudron-api' && (
+          <span className="badge badge-sage">Automatisch via Cloudron erkannt</span>
+        )}
+      </div>
+
+      <form className="sheet" style={{ padding: 22 }} onSubmit={handleConnectCloudron}>
+        <p style={{ margin: '0 0 14px', color: 'var(--ink-2)', fontSize: 13.5, lineHeight: 1.55 }}>
+          Verbinde alle persönlichen und Gruppen-Postfächer, die deinem Cloudron-Benutzer zugeteilt
+          sind. IMAP- und SMTP-Server werden automatisch aus Cloudron übernommen – Cloudron prüft
+          beim Verbinden direkt deine Postfach-Berechtigung.
+        </p>
+
+        {connectError && (
+          <div
+            className="badge badge-clay"
+            style={{ display: 'block', padding: '8px 11px', marginBottom: 14, whiteSpace: 'normal' }}
           >
-            <input
-              type="checkbox"
-              checked={spyBlocking}
-              onChange={(e) => setSpyBlocking(e.target.checked)}
-            />
-            <ShieldCheck size={15} color="var(--sage)" />
-            Spy-Pixel-Blocker & Datenschutz-Image-Proxy für alle eingehenden E-Mails aktivieren
-          </label>
-          <div className="field">
-            <label>HOI World Blog-Titel</label>
-            <input value={worldTitle} onChange={(e) => setWorldTitle(e.target.value)} />
+            {connectError}
           </div>
-          <div className="field">
-            <label>HOI World Beschreibung</label>
-            <input value={worldBio} onChange={(e) => setWorldBio(e.target.value)} />
-          </div>
-          <div>
-            <button type="submit" className="btn btn-primary btn-sm">
-              Speichern
-            </button>
-          </div>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+          {(cloudronMb?.mailboxes || []).map((mb) => {
+            const checked = selectedMailboxes.includes(mb.email);
+            return (
+              <label
+                key={mb.email}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '9px 12px',
+                  borderRadius: 'var(--r-sm)',
+                  border: `1px solid ${checked ? 'var(--cobalt)' : 'var(--hairline)'}`,
+                  background: checked ? 'var(--cobalt-wash)' : 'var(--surface-2)',
+                  cursor: 'pointer',
+                  fontSize: 13.5,
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleMailbox(mb.email)}
+                  />
+                  <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{mb.email}</span>
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {mb.ownerType === 'group' && <span className="badge">Gruppe</span>}
+                  {mb.ownerType === 'oidc' && <span className="badge">OIDC-Konto</span>}
+                  {mb.connected && (
+                    <span className="badge badge-sage">
+                      <Check size={11} /> Verbunden
+                    </span>
+                  )}
+                </span>
+              </label>
+            );
+          })}
+
+          {customSelected.map((email) => (
+            <label
+              key={email}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '9px 12px',
+                borderRadius: 'var(--r-sm)',
+                border: '1px solid var(--cobalt)',
+                background: 'var(--cobalt-wash)',
+                cursor: 'pointer',
+                fontSize: 13.5,
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <input type="checkbox" checked onChange={() => toggleMailbox(email)} />
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{email}</span>
+              </span>
+              <span className="badge">Zusätzlich</span>
+            </label>
+          ))}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: emailAddon.domains.length > 0 ? '1fr auto auto' : '1fr auto',
+            gap: 8,
+            marginBottom: 14,
+          }}
+        >
+          <input
+            placeholder={
+              emailAddon.domains.length > 0
+                ? 'Weiteres zugeteiltes Postfach (z. B. info oder volle Adresse)'
+                : 'Weiteres zugeteiltes Postfach (z. B. info@deinedomain.ch)'
+            }
+            value={extraLocalPart}
+            onChange={(e) => setExtraLocalPart(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAddExtraMailbox();
+              }
+            }}
+          />
+          {emailAddon.domains.length > 0 && (
+            <select
+              value={extraDomain}
+              onChange={(e) => setExtraDomain(e.target.value)}
+              style={{ width: 'auto' }}
+            >
+              {emailAddon.domains.map((d) => (
+                <option key={d} value={d}>
+                  @{d}
+                </option>
+              ))}
+            </select>
+          )}
+          <button type="button" className="btn btn-sm" onClick={handleAddExtraMailbox}>
+            <Plus size={13} /> Hinzufügen
+          </button>
+        </div>
+
+        <div className="field" style={{ marginBottom: 14 }}>
+          <label>Cloudron-Passwort oder Cloudron E-Mail-App-Passwort</label>
+          <input
+            type="password"
+            required
+            placeholder="Wird verschlüsselt (AES-256-GCM) gespeichert"
+            value={cloudronPassword}
+            onChange={(e) => setCloudronPassword(e.target.value)}
+          />
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button
+            type="submit"
+            className="btn btn-primary btn-sm"
+            disabled={connectingCloudron || !cloudronPassword}
+          >
+            <ShieldCheck size={14} />
+            {connectingCloudron
+              ? 'Prüfe & verbinde…'
+              : `Ausgewählte Postfächer verbinden (${selectedMailboxes.length})`}
+          </button>
+          <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+            Tipp: Bei aktivierter 2FA in Cloudron nutze ein Cloudron E-Mail-App-Passwort (Profil →
+            E-Mail-App-Passwörter).
+          </span>
         </div>
       </form>
 
       <div className="imbox-top-bar" style={{ marginTop: 22 }}>
-        <span className="section-label">Zusätzliche IMAP/SMTP-Postfächer</span>
+        <span className="section-label">Verbundene Postfächer ({data.accounts.length})</span>
         <button
           type="button"
           className="btn btn-xs"
           onClick={() => setShowAddAcc((s) => !s)}
         >
-          <Plus size={12} /> Postfach verbinden
+          <Plus size={12} /> Externes IMAP/SMTP
         </button>
       </div>
 
@@ -221,7 +429,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
               <label>Bezeichnung</label>
               <input
                 required
-                placeholder="z. B. Persönliche Cloudron-Mail"
+                placeholder="z. B. Externes Postfach"
                 value={accForm.label}
                 onChange={(e) => setAccForm({ ...accForm, label: e.target.value })}
               />
@@ -314,33 +522,108 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onUserUpdated, onToa
 
         {data.accounts.length === 0 ? (
           <div style={{ padding: 20, color: 'var(--ink-3)', fontSize: 13.5 }}>
-            Keine zusätzlichen externen Konten verbunden. Auf Cloudron nutzt HOI automatisch die
-            Addons <code>recvmail</code> und <code>sendmail</code>.
+            Noch keine Postfächer verbunden. Wähle oben dein Cloudron-Postfach aus oder verbinde
+            ein externes IMAP/SMTP-Konto.
           </div>
         ) : (
           data.accounts.map((acc) => (
             <div key={acc.id} className="paper-row" style={{ cursor: 'default' }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 14 }}>{acc.label}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontWeight: 600, fontSize: 14 }}>{acc.label}</span>
+                  {acc.is_primary && <span className="badge badge-sage">Standard-Absender</span>}
+                  {acc.is_cloudron_default && <span className="badge">Cloudron</span>}
+                </div>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-3)' }}>
-                  {acc.email_address} · IMAP {acc.imap_host}:{acc.imap_port}
+                  {acc.email_address}
+                  {acc.imap_host ? ` · IMAP ${acc.imap_host}:${acc.imap_port}` : ''}
                   {acc.last_error ? ` · Fehler: ${acc.last_error}` : ''}
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn-icon btn-ghost"
-                onClick={async () => {
-                  await api.deleteMailAccount(acc.id);
-                  load();
-                }}
-              >
-                <Trash2 size={13} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {!acc.is_primary && (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    title="Als Standard-Absender festlegen"
+                    onClick={async () => {
+                      await api.setPrimaryMailAccount(acc.id);
+                      onToast(`${acc.email_address} als Standard-Absender gesetzt`);
+                      onAccountsChanged?.();
+                      load();
+                    }}
+                  >
+                    <Star size={12} /> Standard
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  title="Postfach trennen"
+                  onClick={async () => {
+                    await api.deleteMailAccount(acc.id);
+                    onAccountsChanged?.();
+                    load();
+                  }}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
             </div>
           ))
         )}
       </section>
+
+      <form className="sheet" style={{ padding: 22, marginTop: 22 }} onSubmit={handleSaveProfile}>
+        <h2 style={{ margin: '0 0 14px', fontSize: 16.5, fontWeight: 700 }}>
+          Profil, Datenschutz & HOI World
+        </h2>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+          <div className="field">
+            <label>Anzeigename</label>
+            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>E-Mail-Signatur</label>
+            <textarea
+              rows={3}
+              value={signature}
+              onChange={(e) => setSignature(e.target.value)}
+            />
+          </div>
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 9,
+              cursor: 'pointer',
+              fontSize: 14,
+              fontWeight: 500,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={spyBlocking}
+              onChange={(e) => setSpyBlocking(e.target.checked)}
+            />
+            <ShieldCheck size={15} color="var(--sage)" />
+            Spy-Pixel-Blocker & Datenschutz-Image-Proxy für alle eingehenden E-Mails aktivieren
+          </label>
+          <div className="field">
+            <label>HOI World Blog-Titel</label>
+            <input value={worldTitle} onChange={(e) => setWorldTitle(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>HOI World Beschreibung</label>
+            <input value={worldBio} onChange={(e) => setWorldBio(e.target.value)} />
+          </div>
+          <div>
+            <button type="submit" className="btn btn-primary btn-sm">
+              Speichern
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   );
 };

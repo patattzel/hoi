@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { Mail, ShieldCheck, X } from 'lucide-react';
 import { api } from './api';
 import type {
   AttachmentItem,
+  CloudronEmailAddonInfo,
+  MailAccount,
   ScreenerItem,
   SenderStatus,
   Summary,
@@ -53,8 +55,15 @@ interface ToastState {
 
 export const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
+  const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [authState, setAuthState] = useState<'loading' | 'authed' | 'unauthed'>('loading');
-  const [oidcInfo, setOidcInfo] = useState({ enabled: false, providerName: 'Cloudron' });
+  const [oidcInfo, setOidcInfo] = useState({
+    enabled: false,
+    providerName: 'Cloudron',
+    isCloudron: false,
+  });
+  const [cloudronEmailAddon, setCloudronEmailAddon] = useState<CloudronEmailAddonInfo | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
 
   const [loginEmail, setLoginEmail] = useState('');
@@ -111,18 +120,25 @@ export const App: React.FC = () => {
     try {
       const me = await api.me();
       setUser(me.user);
+      setAccounts(me.accounts || []);
       setDemoMode(me.cloudron.demoMode);
+      setCloudronEmailAddon(me.cloudron.emailAddon || null);
       setOidcInfo({
         enabled: me.cloudron.oidcEnabled,
         providerName: me.cloudron.providerName,
+        isCloudron: me.cloudron.isCloudron,
       });
       setAuthState('authed');
     } catch (err) {
-      const e = err as { status?: number; data?: { oidcEnabled?: boolean; providerName?: string } };
+      const e = err as {
+        status?: number;
+        data?: { oidcEnabled?: boolean; providerName?: string; isCloudron?: boolean };
+      };
       if (e.status === 401) {
         setOidcInfo({
           enabled: Boolean(e.data?.oidcEnabled),
           providerName: e.data?.providerName || 'Cloudron',
+          isCloudron: Boolean(e.data?.isCloudron),
         });
         setAuthState('unauthed');
       }
@@ -345,6 +361,7 @@ export const App: React.FC = () => {
         cc?: string;
         subject: string;
         body: string;
+        fromAccountId?: string;
         threadId?: string;
         inReplyTo?: string;
         clearReplyLater?: boolean;
@@ -424,6 +441,17 @@ export const App: React.FC = () => {
     setUser(res.user);
   };
 
+  const handleLogout = async () => {
+    const res = await api.logout();
+    if (res.logoutUrl) {
+      window.location.href = res.logoutUrl;
+      return;
+    }
+    setUser(null);
+    setAccounts([]);
+    setAuthState('unauthed');
+  };
+
   const handleSimulate = async (preset: 'new_person' | 'tracked_newsletter' | 'spam_cold') => {
     await api.simulateIncoming(preset);
     showToast('Neue Test-E-Mail zugestellt → wartet im Screener');
@@ -457,6 +485,33 @@ export const App: React.FC = () => {
   }
 
   if (authState === 'unauthed' || !user) {
+    const localLoginForm = (
+      <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {loginError && <div className="badge badge-clay">{loginError}</div>}
+        <div className="field">
+          <label>E-Mail</label>
+          <input
+            type="email"
+            required
+            value={loginEmail}
+            onChange={(e) => setLoginEmail(e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label>Passwort</label>
+          <input
+            type="password"
+            required
+            value={loginPass}
+            onChange={(e) => setLoginPass(e.target.value)}
+          />
+        </div>
+        <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
+          Anmelden
+        </button>
+      </form>
+    );
+
     return (
       <div className="login-shell">
         <div className="login-card">
@@ -465,44 +520,39 @@ export const App: React.FC = () => {
             <span style={{ fontWeight: 800, fontSize: 19, letterSpacing: '-0.03em' }}>HOI</span>
           </div>
           <h1 style={{ margin: '0 0 6px', fontSize: 21, fontWeight: 700 }}>Willkommen bei HOI</h1>
-          <p style={{ margin: '0 0 20px', color: 'var(--ink-2)', fontSize: 14 }}>
-            Ruhige, selbst gehostete E-Mail für Cloudron.
+          <p style={{ margin: '0 0 20px', color: 'var(--ink-2)', fontSize: 14, lineHeight: 1.5 }}>
+            Ruhige, selbst gehostete E-Mail & Kalender für Cloudron. Melde dich mit deinem
+            Cloudron-Konto an, um auf deine zugeteilten Postfächer zuzugreifen.
           </p>
 
-          {oidcInfo.enabled && (
-            <a
-              href="/api/auth/oidc/login"
-              className="btn btn-primary"
-              style={{ width: '100%', marginBottom: 16 }}
-            >
-              <ShieldCheck size={15} /> Mit {oidcInfo.providerName} anmelden
-            </a>
+          {oidcInfo.enabled ? (
+            <>
+              <a
+                href="/api/auth/oidc/login"
+                className="btn btn-primary"
+                style={{ width: '100%', marginBottom: 14 }}
+              >
+                <ShieldCheck size={15} /> Mit {oidcInfo.providerName} anmelden (OIDC)
+              </a>
+              {!oidcInfo.isCloudron && (
+                <details style={{ marginTop: 8 }}>
+                  <summary
+                    style={{
+                      cursor: 'pointer',
+                      fontSize: 12.5,
+                      color: 'var(--ink-3)',
+                      marginBottom: 10,
+                    }}
+                  >
+                    Lokale Anmeldung
+                  </summary>
+                  {localLoginForm}
+                </details>
+              )}
+            </>
+          ) : (
+            localLoginForm
           )}
-
-          <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {loginError && <div className="badge badge-clay">{loginError}</div>}
-            <div className="field">
-              <label>E-Mail</label>
-              <input
-                type="email"
-                required
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label>Passwort</label>
-              <input
-                type="password"
-                required
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-              />
-            </div>
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-              Anmelden
-            </button>
-          </form>
         </div>
       </div>
     );
@@ -541,6 +591,7 @@ export const App: React.FC = () => {
         view={view}
         searchQuery={searchQuery}
         demoMode={demoMode}
+        showLogout={oidcInfo.enabled || !demoMode}
         onSelectView={(v) => {
           setActiveThreadId(null);
           setActiveDetail(null);
@@ -553,6 +604,7 @@ export const App: React.FC = () => {
         onToggleTheme={handleToggleTheme}
         onToggleLocale={handleToggleLocale}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onLogout={() => void handleLogout()}
         onSimulate={handleSimulate}
       />
 
@@ -561,6 +613,55 @@ export const App: React.FC = () => {
           isCalendarWide ? 'calendar-wide' : ''
         }`}
       >
+        {cloudronEmailAddon?.enabled &&
+          accounts.length === 0 &&
+          view !== 'settings' &&
+          !bannerDismissed && (
+            <div
+              className="sheet"
+              style={{
+                padding: '13px 16px',
+                marginBottom: 18,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                borderColor: 'var(--cobalt)',
+                background: 'var(--cobalt-wash)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5 }}>
+                <Mail size={16} color="var(--cobalt)" />
+                <span>
+                  <strong>Willkommen, {user.display_name}!</strong> Verbinde jetzt deine in Cloudron
+                  zugeteilten Postfächer (z. B. <code>{user.email}</code>), um E-Mails abzurufen und
+                  zu senden.
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  onClick={() => {
+                    setActiveThreadId(null);
+                    setView('settings');
+                  }}
+                >
+                  Postfächer verbinden
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  aria-label="Hinweis schliessen"
+                  onClick={() => setBannerDismissed(true)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
         {activeThreadId && activeDetail ? (
           <ThreadDetailView
             detail={activeDetail}
@@ -617,7 +718,11 @@ export const App: React.FC = () => {
             onToast={(m) => showToast(m)}
           />
         ) : view === 'settings' ? (
-          <SettingsView onUserUpdated={setUser} onToast={(m) => showToast(m)} />
+          <SettingsView
+            onUserUpdated={setUser}
+            onAccountsChanged={() => void bootstrap()}
+            onToast={(m) => showToast(m)}
+          />
         ) : (
           <ThreadListView
             view={view}
@@ -704,6 +809,7 @@ export const App: React.FC = () => {
       {composeOpen && (
         <ComposeModal
           locale={user.locale}
+          accounts={accounts}
           onClose={() => setComposeOpen(false)}
           onQueueSend={handleQueueSend}
         />

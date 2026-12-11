@@ -4,11 +4,15 @@ import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { DbClient } from '../db/client.js';
 import { config } from '../config.js';
+import { decryptSecret, encryptSecret } from './crypto.js';
 
 export interface AuthUser {
   id: string;
   email: string;
   display_name: string;
+  oidc_sub?: string | null;
+  oidc_username?: string | null;
+  oidc_groups?: string[];
   signature: string;
   locale: 'de' | 'en';
   theme: 'light' | 'dark';
@@ -30,6 +34,12 @@ function hashToken(raw: string): string {
     .createHmac('sha256', config.sessionSecret)
     .update(raw)
     .digest('hex');
+}
+
+export function createPkcePair(): { verifier: string; challenge: string } {
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  return { verifier, challenge };
 }
 
 export async function createSession(db: DbClient, userId: string, res: Response): Promise<void> {
@@ -61,7 +71,8 @@ export async function destroySession(db: DbClient, req: Request, res: Response):
 
 export async function getOrCreateDefaultUser(db: DbClient): Promise<AuthUser> {
   const existing = await db.query<AuthUser>(
-    `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+    `SELECT id, email, display_name, oidc_sub, oidc_username, oidc_groups,
+            signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
      FROM users ORDER BY created_at ASC LIMIT 1`
   );
   if (existing.rows.length > 0) {
@@ -80,7 +91,8 @@ export async function getOrCreateDefaultUser(db: DbClient): Promise<AuthUser> {
   );
 
   const created = await db.query<AuthUser>(
-    `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+    `SELECT id, email, display_name, oidc_sub, oidc_username, oidc_groups,
+            signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
      FROM users WHERE id = $1`,
     [id]
   );
@@ -98,7 +110,8 @@ export function createAuthMiddleware(db: DbClient) {
       if (rawToken) {
         const tokenHash = hashToken(rawToken);
         const sessionRes = await db.query<AuthUser>(
-          `SELECT u.id, u.email, u.display_name, u.signature, u.locale, u.theme,
+          `SELECT u.id, u.email, u.display_name, u.oidc_sub, u.oidc_username, u.oidc_groups,
+                  u.signature, u.locale, u.theme,
                   u.spy_pixel_blocking, u.world_slug, u.world_title, u.world_bio
            FROM sessions s
            JOIN users u ON u.id = s.user_id
@@ -124,6 +137,7 @@ export function createAuthMiddleware(db: DbClient) {
 
       res.status(401).json({
         error: 'Unauthorized',
+        isCloudron: config.cloudron.isCloudron,
         oidcEnabled: config.cloudron.oidc.enabled,
         providerName: config.cloudron.oidc.providerName,
       });
@@ -137,6 +151,7 @@ interface OidcDiscovery {
   authorization_endpoint: string;
   token_endpoint: string;
   userinfo_endpoint: string;
+  end_session_endpoint?: string;
 }
 
 async function discoverOidc(): Promise<OidcDiscovery> {
@@ -161,7 +176,10 @@ async function discoverOidc(): Promise<OidcDiscovery> {
 export async function buildOidcLoginUrl(res: Response): Promise<string> {
   const discovery = await discoverOidc();
   const state = crypto.randomBytes(24).toString('hex');
-  res.cookie(OIDC_STATE_COOKIE, state, {
+  const pkce = createPkcePair();
+
+  const cookiePayload = encryptSecret(JSON.stringify({ state, verifier: pkce.verifier }));
+  res.cookie(OIDC_STATE_COOKIE, cookiePayload, {
     httpOnly: true,
     sameSite: 'lax',
     secure: config.isProduction && config.appOrigin.startsWith('https://'),
@@ -176,7 +194,23 @@ export async function buildOidcLoginUrl(res: Response): Promise<string> {
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('scope', 'openid profile email');
   url.searchParams.set('state', state);
+  url.searchParams.set('code_challenge', pkce.challenge);
+  url.searchParams.set('code_challenge_method', 'S256');
   return url.toString();
+}
+
+export async function buildOidcLogoutUrl(): Promise<string | null> {
+  if (!config.cloudron.oidc.enabled) return null;
+  try {
+    const discovery = await discoverOidc();
+    if (!discovery.end_session_endpoint) return null;
+    const url = new URL(discovery.end_session_endpoint);
+    url.searchParams.set('post_logout_redirect_uri', `${config.appOrigin}/`);
+    url.searchParams.set('client_id', config.cloudron.oidc.clientId);
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 export async function handleOidcCallback(
@@ -186,7 +220,22 @@ export async function handleOidcCallback(
 ): Promise<AuthUser> {
   const code = String(req.query.code || '');
   const state = String(req.query.state || '');
-  const expectedState = req.cookies?.[OIDC_STATE_COOKIE];
+  const rawCookie = req.cookies?.[OIDC_STATE_COOKIE];
+
+  let expectedState = '';
+  let codeVerifier = '';
+  if (rawCookie) {
+    try {
+      const parsed = JSON.parse(decryptSecret(String(rawCookie))) as {
+        state?: string;
+        verifier?: string;
+      };
+      expectedState = parsed.state || '';
+      codeVerifier = parsed.verifier || '';
+    } catch {
+      expectedState = String(rawCookie);
+    }
+  }
 
   if (!code || !state || !expectedState || state !== expectedState) {
     throw Object.assign(new Error('Invalid OIDC state or code'), { statusCode: 400 });
@@ -196,16 +245,21 @@ export async function handleOidcCallback(
   const discovery = await discoverOidc();
   const redirectUri = `${config.appOrigin}/api/auth/oidc/callback`;
 
+  const tokenParams = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: redirectUri,
+    client_id: config.cloudron.oidc.clientId,
+    client_secret: config.cloudron.oidc.clientSecret,
+  });
+  if (codeVerifier) {
+    tokenParams.set('code_verifier', codeVerifier);
+  }
+
   const tokenRes = await fetch(discovery.token_endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: redirectUri,
-      client_id: config.cloudron.oidc.clientId,
-      client_secret: config.cloudron.oidc.clientSecret,
-    }),
+    body: tokenParams,
   });
 
   if (!tokenRes.ok) {
@@ -227,16 +281,23 @@ export async function handleOidcCallback(
     email?: string;
     name?: string;
     preferred_username?: string;
+    groups?: string[];
   };
 
+  const defaultDomain = config.cloudron.email.domain || config.cloudron.smtp.domain || 'hoi.local';
   const email = (
     profile.email ||
-    `${profile.preferred_username || profile.sub}@${config.cloudron.smtp.domain}`
+    `${profile.preferred_username || profile.sub}@${defaultDomain}`
   ).toLowerCase();
   const displayName = profile.name || profile.preferred_username || email.split('@')[0];
+  const oidcUsername = (profile.preferred_username || email.split('@')[0] || '').toLowerCase();
+  const oidcGroups = Array.isArray(profile.groups)
+    ? profile.groups.map((g) => String(g).trim()).filter(Boolean)
+    : [];
 
   const existing = await db.query<AuthUser>(
-    `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+    `SELECT id, email, display_name, oidc_sub, oidc_username, oidc_groups,
+            signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
      FROM users WHERE oidc_sub = $1 OR email = $2 LIMIT 1`,
     [profile.sub, email]
   );
@@ -245,26 +306,38 @@ export async function handleOidcCallback(
   if (existing.rows.length > 0) {
     user = existing.rows[0];
     await db.query(
-      `UPDATE users SET oidc_sub = $1, display_name = $2, updated_at = NOW() WHERE id = $3`,
-      [profile.sub, displayName, user.id]
+      `UPDATE users
+       SET oidc_sub = $1, oidc_username = $2, oidc_groups = $3::jsonb, display_name = $4, updated_at = NOW()
+       WHERE id = $5`,
+      [profile.sub, oidcUsername, JSON.stringify(oidcGroups), displayName, user.id]
     );
+    user = {
+      ...user,
+      oidc_sub: profile.sub,
+      oidc_username: oidcUsername,
+      oidc_groups: oidcGroups,
+      display_name: displayName,
+    };
   } else {
     const id = uuidv4();
     await db.query(
-      `INSERT INTO users (id, email, display_name, oidc_sub, signature, locale, theme, world_slug, world_title)
-       VALUES ($1, $2, $3, $4, $5, 'de', 'light', $6, $7)`,
+      `INSERT INTO users (id, email, display_name, oidc_sub, oidc_username, oidc_groups, signature, locale, theme, world_slug, world_title)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'de', 'light', $8, $9)`,
       [
         id,
         email,
         displayName,
         profile.sub,
+        oidcUsername,
+        JSON.stringify(oidcGroups),
         `Viele Grüße\n${displayName}`,
-        profile.preferred_username || 'world',
+        oidcUsername || 'world',
         `${displayName} — HOI World`,
       ]
     );
     const created = await db.query<AuthUser>(
-      `SELECT id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
+      `SELECT id, email, display_name, oidc_sub, oidc_username, oidc_groups,
+              signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
        FROM users WHERE id = $1`,
       [id]
     );

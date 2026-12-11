@@ -1,0 +1,124 @@
+name: Cloudron Community App Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'CloudronVersions.json'
+      - 'README.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional SemVer override (e.g. 1.0.1). Leave empty to use CloudronManifest.json version.'
+        required: false
+        type: string
+      publish_state:
+        description: 'Cloudron publishState'
+        required: false
+        default: 'published'
+        type: choice
+        options:
+          - published
+          - testing
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: cloudron-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies & verify build
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Determine release version & GHCR image name
+        id: meta
+        run: |
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REPO="ghcr.io/${REPO_LOWER}"
+          MANIFEST_VERSION="$(node -p "require('./CloudronManifest.json').version")"
+
+          if [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="${MANIFEST_VERSION}"
+          fi
+          VERSION="${VERSION#v}"
+          PUBLISH_STATE="${{ inputs.publish_state || 'published' }}"
+
+          echo "image_repo=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "docker_image=${IMAGE_REPO}:${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "publish_state=${PUBLISH_STATE}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${VERSION} -> ${IMAGE_REPO}:${VERSION} (${PUBLISH_STATE})"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch Docker image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.version }}
+            ${{ steps.meta.outputs.image_repo }}:latest
+            ${{ steps.meta.outputs.image_repo }}:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Update & validate CloudronVersions.json
+        run: |
+          node scripts/update-cloudron-versions.mjs \
+            --version "${{ steps.meta.outputs.version }}" \
+            --image "${{ steps.meta.outputs.docker_image }}" \
+            --state "${{ steps.meta.outputs.publish_state }}"
+          node scripts/update-cloudron-versions.mjs --check
+
+      - name: Commit updated CloudronVersions.json to main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet CloudronVersions.json CloudronManifest.json; then
+            git add CloudronVersions.json CloudronManifest.json
+            git commit -m "chore(cloudron): publish HOI v${{ steps.meta.outputs.version }} [skip ci]"
+            git push origin HEAD:main
+          else
+            echo "CloudronVersions.json is already up to date."
+          fi

@@ -10,6 +10,7 @@ mkdir -p "${DATA_DIR}/attachments" "${DATA_DIR}/pgdata" "${DATA_DIR}/cache"
 # Restore permissions on /app/data (Cloudron requirement across restarts/restores)
 if [[ "$(id -u)" == "0" ]]; then
   chown -R cloudron:cloudron "${DATA_DIR}"
+  export HOME="${DATA_DIR}"
   export NODE_ENV="${NODE_ENV:-production}"
   export PORT="${PORT:-3000}"
   export HOI_DATA_DIR="${DATA_DIR}"
@@ -18,5 +19,6 @@ if [[ "$(id -u)" == "0" ]]; then
   echo "==> Dropping privileges to cloudron user and launching HOI server..."
   exec gosu cloudron:cloudron node /app/code/server/dist/index.js
 else
+  export HOME="${DATA_DIR}"
   exec node /app/code/server/dist/index.js
 fi

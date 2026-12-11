@@ -6,7 +6,8 @@ process.env.HOI_DEMO_MODE = 'true';
 
 import { getDb, resetDbForTests } from './db/client.js';
 import { runMigrations } from './db/schema.js';
-import { getOrCreateDefaultUser } from './services/auth.js';
+import { createPkcePair, getOrCreateDefaultUser } from './services/auth.js';
+import { decryptSecret, encryptSecret } from './services/crypto.js';
 import {
   formatComposedTextToHtml,
   sanitizeEmailHtml,
@@ -426,4 +427,103 @@ test('HOI Calendar REST API: Quick-Add, Year View, Sometime This Week, Habits, T
     await db.close();
   }
 });
+
+test('Cloudron OIDC PKCE S256 & AES-256-GCM mailbox credential encryption', () => {
+  const pkce = createPkcePair();
+  assert.ok(pkce.verifier.length >= 40);
+  assert.ok(pkce.challenge.length >= 40);
+  assert.notEqual(pkce.verifier, pkce.challenge);
+
+  const secret = 'cloudron-app-token-super-secret-2026!';
+  const encrypted = encryptSecret(secret);
+  assert.ok(encrypted.startsWith('enc:v1:'));
+  assert.notEqual(encrypted, secret);
+  assert.equal(decryptSecret(encrypted), secret);
+
+  // Legacy plaintext passthrough
+  assert.equal(decryptSecret('legacy-plain'), 'legacy-plain');
+});
+
+test('Cloudron multi-mailbox discovery, connect, encrypted storage & primary switch', async () => {
+  resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  await getOrCreateDefaultUser(db);
+
+  const imapWorker = new ImapSyncWorker(db);
+  const bubbleWorker = new BubbleUpWorker(db);
+  const app = createApp(db, imapWorker, bubbleWorker);
+  const server = app.listen(0);
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const meRes = await fetch(`${base}/api/auth/me`);
+    assert.equal(meRes.status, 200);
+    const cookie = meRes.headers.get('set-cookie')?.split(';')[0] || '';
+    const meBody = (await meRes.json()) as {
+      user: { email: string };
+      accounts: unknown[];
+      cloudron: { emailAddon: { enabled: boolean } };
+    };
+    assert.ok(Array.isArray(meBody.accounts));
+    assert.equal(typeof meBody.cloudron.emailAddon.enabled, 'boolean');
+
+    // Discover assigned Cloudron mailboxes (OIDC profile fallback in local mode)
+    const mbRes = await fetch(`${base}/api/cloudron/mailboxes`, { headers: { Cookie: cookie } });
+    assert.equal(mbRes.status, 200);
+    const mbBody = (await mbRes.json()) as {
+      mailboxes: Array<{ email: string; connected: boolean }>;
+    };
+    assert.ok(mbBody.mailboxes.some((m) => m.email === meBody.user.email));
+
+    // Connect two assigned Cloudron mailboxes (primary + group mailbox)
+    const connectRes = await fetch(`${base}/api/cloudron/mailboxes/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        mailboxes: ['pat@example.ch', 'team@example.ch'],
+        password: 'cloudron-email-app-password',
+        skipVerify: true,
+      }),
+    });
+    assert.equal(connectRes.status, 201);
+    const connectBody = (await connectRes.json()) as {
+      ok: boolean;
+      connected: Array<{ id: string; email_address: string }>;
+    };
+    assert.equal(connectBody.ok, true);
+    assert.equal(connectBody.connected.length, 2);
+
+    // Verify password is encrypted at rest in DB
+    const rawRow = await db.query<{ imap_pass: string; smtp_pass: string; is_primary: boolean }>(
+      `SELECT imap_pass, smtp_pass, is_primary FROM mail_accounts WHERE email_address = 'pat@example.ch'`
+    );
+    assert.equal(rawRow.rows.length, 1);
+    assert.ok(rawRow.rows[0].imap_pass.startsWith('enc:v1:'));
+    assert.equal(decryptSecret(rawRow.rows[0].imap_pass), 'cloudron-email-app-password');
+    assert.equal(rawRow.rows[0].is_primary, true);
+
+    // Switch primary sending mailbox to team@example.ch
+    const teamAcc = connectBody.connected.find((c) => c.email_address === 'team@example.ch');
+    assert.ok(teamAcc);
+    const primRes = await fetch(`${base}/api/settings/accounts/${teamAcc.id}/primary`, {
+      method: 'PATCH',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(primRes.status, 200);
+
+    const afterMe = (await (
+      await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookie } })
+    ).json()) as { accounts: Array<{ id: string; email_address: string; is_primary: boolean }> };
+    assert.equal(afterMe.accounts[0].email_address, 'team@example.ch');
+    assert.equal(afterMe.accounts[0].is_primary, true);
+  } finally {
+    server.close();
+    await db.close();
+  }
+});
+
 

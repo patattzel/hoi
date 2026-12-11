@@ -1,0 +1,5 @@
+[1.0.0]
+* Erste Veröffentlichung von HOI als Cloudron Community App
+* Vollständiger HEY- & Fizzy-inspirierter E-Mail-Workflow (Screener, Imbox, Feed, Paper Trail, Focus & Reply, Set Aside, Bubble Up, Spy-Pixel-Blocker, Notes, Clips, Files, HOI World)
+* Integrierter HOI Calendar (Horizontale Tages-Timeline, Wochenansicht mit Habits & Sometime This Week, Linearer Jahreskalender, .ics-Import & -Export)
+* Cloudron OIDC (PKCE) Login und Multi-Mailbox-Anbindung über das Cloudron `email`-Addon (persönliche & Gruppen-Postfächer)

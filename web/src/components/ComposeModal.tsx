@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Paperclip, Send, X } from 'lucide-react';
 import { Locale, strings } from '../i18n';
+import type { MailAccount } from '../types';
 
 interface ComposeModalProps {
   locale: Locale;
+  accounts?: MailAccount[];
   onClose: () => void;
   onQueueSend: (
     payload: {
@@ -11,6 +13,7 @@ interface ComposeModalProps {
       cc?: string;
       subject: string;
       body: string;
+      fromAccountId?: string;
       files?: File[];
     },
     successMsg: string
@@ -19,7 +22,12 @@ interface ComposeModalProps {
 
 const DRAFT_KEY = 'hoi_compose_draft_v1';
 
-export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onQueueSend }) => {
+export const ComposeModal: React.FC<ComposeModalProps> = ({
+  locale,
+  accounts = [],
+  onClose,
+  onQueueSend,
+}) => {
   const t = strings[locale];
   const saved = (() => {
     try {
@@ -34,6 +42,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onQ
     }
   })();
 
+  const enabledAccounts = accounts.filter((a) => a.enabled);
+  const defaultAccount = enabledAccounts.find((a) => a.is_primary) || enabledAccounts[0];
+  const [fromAccountId, setFromAccountId] = useState(defaultAccount?.id || '');
   const [to, setTo] = useState(saved.to || '');
   const [cc, setCc] = useState(saved.cc || '');
   const [subject, setSubject] = useState(saved.subject || '');
@@ -72,6 +83,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onQ
       cc: cc.trim() || undefined,
       subject: subject.trim() || '(Ohne Betreff)',
       body,
+      fromAccountId: fromAccountId || undefined,
       files,
     };
     localStorage.removeItem(DRAFT_KEY);
@@ -112,6 +124,22 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({ locale, onClose, onQ
         </div>
 
         <div className="modal-body">
+          {enabledAccounts.length > 1 && (
+            <div className="field">
+              <label>{locale === 'de' ? 'Von (Postfach)' : 'From (Mailbox)'}</label>
+              <select
+                value={fromAccountId}
+                onChange={(e) => setFromAccountId(e.target.value)}
+              >
+                {enabledAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.email_address}
+                    {acc.is_primary ? ' (Standard)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="field">
             <label>An (Tipp: world@hoi.local veröffentlicht auf HOI World)</label>
             <input

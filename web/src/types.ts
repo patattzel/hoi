@@ -217,18 +217,48 @@ export interface MailAccount {
   id: string;
   label: string;
   email_address: string;
-  imap_host: string;
-  imap_port: number;
-  imap_secure: boolean;
-  imap_user: string;
-  smtp_host: string;
-  smtp_port: number;
-  smtp_secure: boolean;
-  smtp_user: string;
+  imap_host?: string;
+  imap_port?: number;
+  imap_secure?: boolean;
+  imap_user?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_secure?: boolean;
+  smtp_user?: string;
   is_cloudron_default: boolean;
+  is_primary?: boolean;
   last_synced_at: string | null;
   last_error: string | null;
   enabled: boolean;
+}
+
+export interface CloudronEmailAddonInfo {
+  enabled: boolean;
+  domain: string;
+  domains: string[];
+  imapHost: string;
+  imapPort?: number;
+  smtpHost: string;
+  smtpPort?: number;
+  discoveryApiEnabled: boolean;
+}
+
+export interface DiscoveredCloudronMailbox {
+  email: string;
+  label: string;
+  domain: string;
+  ownerType: 'oidc' | 'user' | 'group';
+  connected: boolean;
+}
+
+export interface CloudronMailboxesResponse {
+  emailAddonEnabled: boolean;
+  domains: string[];
+  imapHost: string;
+  smtpHost: string;
+  discoverySource: 'cloudron-api' | 'oidc-profile';
+  mailboxes: DiscoveredCloudronMailbox[];
+  connectedAccounts: MailAccount[];
 }
 
 export interface SettingsResponse {
@@ -239,6 +269,7 @@ export interface SettingsResponse {
     databaseBackend: 'postgres' | 'pglite';
     redisConfigured: boolean;
     oidcEnabled: boolean;
+    emailAddon: CloudronEmailAddonInfo;
     imapAddon: { enabled: boolean; host: string; port: number; toAddress: string };
     smtpAddon: { enabled: boolean; host: string; port: number; from: string };
   };

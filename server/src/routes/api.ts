@@ -9,11 +9,17 @@ import { config } from '../config.js';
 import {
   AuthedRequest,
   buildOidcLoginUrl,
+  buildOidcLogoutUrl,
   createAuthMiddleware,
   createSession,
   destroySession,
   handleOidcCallback,
 } from '../services/auth.js';
+import { encryptSecret } from '../services/crypto.js';
+import {
+  discoverAssignedMailboxes,
+  verifyCloudronImapCredentials,
+} from '../services/cloudronMailboxes.js';
 import { fetchProxiedImage } from '../services/imageProxy.js';
 import {
   EmailAddress,
@@ -202,7 +208,8 @@ export function createApiRouter(
   router.post('/auth/logout', async (req, res, next) => {
     try {
       await destroySession(db, req, res);
-      res.json({ ok: true });
+      const logoutUrl = await buildOidcLogoutUrl();
+      res.json({ ok: true, logoutUrl });
     } catch (err) {
       next(err);
     }
@@ -211,18 +218,38 @@ export function createApiRouter(
   // All routes below require authentication
   router.use(requireAuth);
 
-  router.get('/auth/me', (req: AuthedRequest, res: Response) => {
-    res.json({
-      user: req.user,
-      cloudron: {
-        isCloudron: config.cloudron.isCloudron,
-        oidcEnabled: config.cloudron.oidc.enabled,
-        providerName: config.cloudron.oidc.providerName,
-        imapEnabled: config.cloudron.imap.enabled,
-        smtpEnabled: config.cloudron.smtp.enabled,
-        demoMode: config.demoMode,
-      },
-    });
+  router.get('/auth/me', async (req: AuthedRequest, res: Response, next) => {
+    try {
+      const accountsRes = await db.query(
+        `SELECT id, label, email_address, is_cloudron_default, is_primary, enabled, last_synced_at, last_error
+         FROM mail_accounts
+         WHERE user_id = $1
+         ORDER BY is_primary DESC, is_cloudron_default DESC, created_at ASC`,
+        [req.user!.id]
+      );
+      res.json({
+        user: req.user,
+        accounts: accountsRes.rows,
+        cloudron: {
+          isCloudron: config.cloudron.isCloudron,
+          oidcEnabled: config.cloudron.oidc.enabled,
+          providerName: config.cloudron.oidc.providerName,
+          imapEnabled: config.cloudron.imap.enabled,
+          smtpEnabled: config.cloudron.smtp.enabled,
+          emailAddon: {
+            enabled: config.cloudron.email.enabled,
+            domain: config.cloudron.email.domain,
+            domains: config.cloudron.email.domains,
+            imapHost: config.cloudron.email.imapHost,
+            smtpHost: config.cloudron.email.smtpHost,
+            discoveryApiEnabled: config.cloudron.api.enabled,
+          },
+          demoMode: config.demoMode,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // =========================================================================
@@ -1014,6 +1041,7 @@ export function createApiRouter(
         const textBody = String(req.body?.body || '').trim();
         const threadId = req.body?.threadId ? String(req.body.threadId) : undefined;
         const inReplyTo = req.body?.inReplyTo ? String(req.body.inReplyTo) : undefined;
+        const fromAccountId = req.body?.fromAccountId ? String(req.body.fromAccountId) : undefined;
         const clearReplyLater =
           req.body?.clearReplyLater === true || req.body?.clearReplyLater === 'true';
 
@@ -1036,6 +1064,7 @@ export function createApiRouter(
 
         const sendResult = await sendOutboundEmail(db, {
           userId: user.id,
+          fromAccountId,
           from: { name: user.display_name, address: user.email },
           to,
           cc,
@@ -1046,6 +1075,7 @@ export function createApiRouter(
           attachments,
         });
 
+        const sentFromAddress = sendResult.fromAddress || user.email;
         let targetThreadId = threadId;
         let worldPostId: string | undefined;
 
@@ -1069,7 +1099,7 @@ export function createApiRouter(
               targetThreadId,
               sendResult.messageId,
               inReplyTo || null,
-              user.email,
+              sentFromAddress,
               user.display_name,
               JSON.stringify(to),
               JSON.stringify(cc),
@@ -1112,7 +1142,7 @@ export function createApiRouter(
           const ingested = await ingestEmail(db, {
             userId: user.id,
             rfcMessageId: sendResult.messageId,
-            from: { name: user.display_name, address: user.email },
+            from: { name: user.display_name, address: sentFromAddress },
             to,
             cc,
             subject,
@@ -1490,15 +1520,16 @@ export function createApiRouter(
   });
 
   // =========================================================================
-  // SETTINGS, MAIL ACCOUNTS & CLOUDRON STATUS
+  // SETTINGS, MAIL ACCOUNTS & CLOUDRON MULTI-MAILBOX CONNECT
   // =========================================================================
   router.get('/settings', async (req: AuthedRequest, res, next) => {
     try {
       const accounts = await db.query(
         `SELECT id, label, email_address, imap_host, imap_port, imap_secure, imap_user,
-                smtp_host, smtp_port, smtp_secure, smtp_user, is_cloudron_default,
+                smtp_host, smtp_port, smtp_secure, smtp_user, is_cloudron_default, is_primary,
                 last_synced_at, last_error, enabled
-         FROM mail_accounts WHERE user_id = $1 ORDER BY created_at DESC`,
+         FROM mail_accounts WHERE user_id = $1
+         ORDER BY is_primary DESC, is_cloudron_default DESC, created_at DESC`,
         [req.user!.id]
       );
 
@@ -1510,6 +1541,16 @@ export function createApiRouter(
           databaseBackend: db.backend,
           redisConfigured: Boolean(config.redisUrl),
           oidcEnabled: config.cloudron.oidc.enabled,
+          emailAddon: {
+            enabled: config.cloudron.email.enabled,
+            domain: config.cloudron.email.domain,
+            domains: config.cloudron.email.domains,
+            imapHost: config.cloudron.email.imapHost,
+            imapPort: config.cloudron.email.imapPort,
+            smtpHost: config.cloudron.email.smtpHost,
+            smtpPort: config.cloudron.email.smtpPort,
+            discoveryApiEnabled: config.cloudron.api.enabled,
+          },
           imapAddon: {
             enabled: config.cloudron.imap.enabled,
             host: config.cloudron.imap.host,
@@ -1523,6 +1564,204 @@ export function createApiRouter(
             from: config.cloudron.smtp.from,
           },
         },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/cloudron/mailboxes', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const connectedRes = await db.query<{
+        id: string;
+        label: string;
+        email_address: string;
+        is_primary: boolean;
+        is_cloudron_default: boolean;
+        last_synced_at: string | null;
+        last_error: string | null;
+      }>(
+        `SELECT id, label, email_address, is_primary, is_cloudron_default, last_synced_at, last_error
+         FROM mail_accounts
+         WHERE user_id = $1
+         ORDER BY is_primary DESC, created_at ASC`,
+        [user.id]
+      );
+
+      const connectedEmails = new Set(
+        connectedRes.rows.map((r) => r.email_address.trim().toLowerCase())
+      );
+
+      const discovered = await discoverAssignedMailboxes(user, connectedEmails);
+
+      res.json({
+        emailAddonEnabled: config.cloudron.email.enabled,
+        domains: config.cloudron.email.domains,
+        imapHost: config.cloudron.email.imapHost,
+        smtpHost: config.cloudron.email.smtpHost,
+        discoverySource: discovered.discoverySource,
+        mailboxes: discovered.mailboxes,
+        connectedAccounts: connectedRes.rows,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/cloudron/mailboxes/connect', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const rawMailboxes: unknown[] = Array.isArray(req.body?.mailboxes)
+        ? req.body.mailboxes
+        : typeof req.body?.email === 'string'
+        ? [req.body.email]
+        : [];
+      const password = String(req.body?.password || '');
+      const skipVerify = Boolean(req.body?.skipVerify && !config.cloudron.isCloudron);
+
+      const emails = Array.from(
+        new Set(
+          rawMailboxes
+            .map((m) => String(m || '').trim().toLowerCase())
+            .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+        )
+      );
+
+      if (emails.length === 0) {
+        res.status(400).json({ error: 'Bitte mindestens eine gültige Cloudron-Postfachadresse angeben.' });
+        return;
+      }
+      if (!password) {
+        res.status(400).json({
+          error: 'Bitte dein Cloudron-Passwort oder Cloudron E-Mail-App-Passwort eingeben.',
+        });
+        return;
+      }
+
+      const imapHost = config.cloudron.email.imapHost || config.cloudron.imap.host;
+      const imapPort = config.cloudron.email.enabled
+        ? config.cloudron.email.imapPort
+        : config.cloudron.imap.port || 993;
+      const imapSecure = config.cloudron.email.enabled
+        ? config.cloudron.email.imapSecure
+        : config.cloudron.imap.secure;
+      const smtpHost = config.cloudron.email.smtpHost || config.cloudron.smtp.host || imapHost;
+      const smtpPort = config.cloudron.email.enabled
+        ? config.cloudron.email.smtpPort
+        : config.cloudron.smtp.port || 587;
+      const smtpSecure = config.cloudron.email.enabled
+        ? config.cloudron.email.smtpSecure
+        : config.cloudron.smtp.secure;
+
+      const connected: Array<{ id: string; email_address: string; label: string }> = [];
+      const failed: Array<{ email: string; error: string }> = [];
+
+      const existingCountRes = await db.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM mail_accounts WHERE user_id = $1`,
+        [user.id]
+      );
+      let hasPrimary = Number(existingCountRes.rows[0]?.count || 0) > 0;
+
+      for (const email of emails) {
+        if (config.cloudron.email.enabled && !skipVerify) {
+          const check = await verifyCloudronImapCredentials(email, password);
+          if (!check.ok) {
+            failed.push({ email, error: check.error || 'Anmeldung fehlgeschlagen' });
+            continue;
+          }
+        }
+
+        const encryptedPass = encryptSecret(password);
+        const existing = await db.query<{ id: string }>(
+          `SELECT id FROM mail_accounts WHERE user_id = $1 AND LOWER(email_address) = $2 LIMIT 1`,
+          [user.id, email]
+        );
+
+        const label =
+          email === user.email.toLowerCase()
+            ? `Cloudron (${email})`
+            : `Cloudron · ${email}`;
+
+        if (existing.rows.length > 0) {
+          const accId = existing.rows[0].id;
+          await db.query(
+            `UPDATE mail_accounts
+             SET label = $1, imap_host = $2, imap_port = $3, imap_secure = $4,
+                 imap_user = $5, imap_pass = $6,
+                 smtp_host = $7, smtp_port = $8, smtp_secure = $9,
+                 smtp_user = $10, smtp_pass = $11,
+                 is_cloudron_default = TRUE, enabled = TRUE, last_error = NULL
+             WHERE id = $12 AND user_id = $13`,
+            [
+              label,
+              imapHost || 'mail',
+              imapPort,
+              imapSecure,
+              email,
+              encryptedPass,
+              smtpHost || 'mail',
+              smtpPort,
+              smtpSecure,
+              email,
+              encryptedPass,
+              accId,
+              user.id,
+            ]
+          );
+          connected.push({ id: accId, email_address: email, label });
+        } else {
+          const accId = uuidv4();
+          const makePrimary = !hasPrimary;
+          if (makePrimary) hasPrimary = true;
+
+          await db.query(
+            `INSERT INTO mail_accounts (
+               id, user_id, label, email_address,
+               imap_host, imap_port, imap_secure, imap_user, imap_pass,
+               smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass,
+               is_cloudron_default, is_primary, enabled
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE,$15,TRUE)`,
+            [
+              accId,
+              user.id,
+              label,
+              email,
+              imapHost || 'mail',
+              imapPort,
+              imapSecure,
+              email,
+              encryptedPass,
+              smtpHost || 'mail',
+              smtpPort,
+              smtpSecure,
+              email,
+              encryptedPass,
+              makePrimary,
+            ]
+          );
+          connected.push({ id: accId, email_address: email, label });
+        }
+      }
+
+      if (connected.length === 0 && failed.length > 0) {
+        res.status(401).json({
+          error: failed[0].error,
+          connected,
+          failed,
+        });
+        return;
+      }
+
+      // Kick off immediate background sync for the newly connected mailbox(es)
+      if (config.cloudron.email.enabled && connected.length > 0) {
+        void imapWorker.syncUserAccounts(user.id).catch(() => {});
+      }
+
+      res.status(201).json({
+        ok: true,
+        connected,
+        failed,
       });
     } catch (err) {
       next(err);
@@ -1563,7 +1802,7 @@ export function createApiRouter(
 
       const updated = await db.query(
         `UPDATE users SET ${sets.join(', ')} WHERE id = $${params.length}
-         RETURNING id, email, display_name, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio`,
+         RETURNING id, email, display_name, oidc_sub, oidc_username, oidc_groups, signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio`,
         params
       );
       res.json({ user: updated.rows[0] });
@@ -1582,25 +1821,48 @@ export function createApiRouter(
            imap_host, imap_port, imap_secure, imap_user, imap_pass,
            smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-         RETURNING id, label, email_address, imap_host, imap_port, smtp_host, smtp_port, enabled`,
+         RETURNING id, label, email_address, imap_host, imap_port, smtp_host, smtp_port, is_primary, is_cloudron_default, enabled`,
         [
           id,
           req.user!.id,
           String(b.label || 'Eigenes Postfach'),
-          String(b.email_address || req.user!.email),
+          String(b.email_address || req.user!.email).trim().toLowerCase(),
           String(b.imap_host || ''),
           Number(b.imap_port || 993),
           b.imap_secure !== false,
           String(b.imap_user || ''),
-          String(b.imap_pass || ''),
+          encryptSecret(String(b.imap_pass || '')),
           String(b.smtp_host || ''),
           Number(b.smtp_port || 587),
           Boolean(b.smtp_secure),
           String(b.smtp_user || ''),
-          String(b.smtp_pass || ''),
+          encryptSecret(String(b.smtp_pass || '')),
         ]
       );
       res.status(201).json({ account: created.rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/settings/accounts/:id/primary', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const accountId = req.params.id;
+      const exists = await db.query<{ id: string }>(
+        `SELECT id FROM mail_accounts WHERE id = $1 AND user_id = $2`,
+        [accountId, userId]
+      );
+      if (exists.rows.length === 0) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+      await db.query(`UPDATE mail_accounts SET is_primary = FALSE WHERE user_id = $1`, [userId]);
+      await db.query(
+        `UPDATE mail_accounts SET is_primary = TRUE WHERE id = $1 AND user_id = $2`,
+        [accountId, userId]
+      );
+      res.json({ ok: true });
     } catch (err) {
       next(err);
     }
@@ -1618,9 +1880,9 @@ export function createApiRouter(
     }
   });
 
-  router.post('/settings/sync', async (_req: AuthedRequest, res, next) => {
+  router.post('/settings/sync', async (req: AuthedRequest, res, next) => {
     try {
-      const result = await imapWorker.syncAllAccounts();
+      const result = await imapWorker.syncUserAccounts(req.user!.id);
       res.json({ ok: true, ...result });
     } catch (err) {
       next(err);

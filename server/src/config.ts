@@ -17,6 +17,26 @@ export interface HoiConfig {
   cloudron: {
     isCloudron: boolean;
     appDomain: string | null;
+    email: {
+      enabled: boolean;
+      imapHost: string;
+      imapPort: number;
+      imapsPort: number;
+      imapSecure: boolean;
+      smtpHost: string;
+      smtpPort: number;
+      smtpsPort: number;
+      starttlsPort: number;
+      smtpSecure: boolean;
+      domain: string;
+      domains: string[];
+      serverHost: string;
+    };
+    api: {
+      enabled: boolean;
+      origin: string;
+      token: string;
+    };
     imap: {
       enabled: boolean;
       host: string;
@@ -102,6 +122,31 @@ function loadConfig(): HoiConfig {
     process.env.REDIS_URL ||
     null;
 
+  // Official Cloudron `email` addon (multi-user webmail)
+  const emailImapHost = process.env.CLOUDRON_EMAIL_IMAP_SERVER || '';
+  const emailImapsPort = Number(process.env.CLOUDRON_EMAIL_IMAPS_PORT || 0);
+  const emailImapPlainPort = Number(process.env.CLOUDRON_EMAIL_IMAP_PORT || 0);
+  const emailImapSecure = Boolean(emailImapsPort && !emailImapPlainPort) || Boolean(emailImapsPort);
+  const emailImapEffectivePort = emailImapsPort || emailImapPlainPort || 993;
+
+  const emailSmtpHost = process.env.CLOUDRON_EMAIL_SMTP_SERVER || '';
+  const emailSmtpPlainPort = Number(process.env.CLOUDRON_EMAIL_SMTP_PORT || 0);
+  const emailSmtpsPort = Number(process.env.CLOUDRON_EMAIL_SMTPS_PORT || 0);
+  const emailStarttlsPort = Number(process.env.CLOUDRON_EMAIL_STARTTLS_PORT || 0);
+  // Per Cloudron docs: CLOUDRON_EMAIL_SMTP_PORT is internal plain SMTP (fastest/no cert friction), SMTPS is TLS
+  const emailSmtpSecure = Boolean(!emailSmtpPlainPort && emailSmtpsPort);
+  const emailSmtpEffectivePort = emailSmtpPlainPort || emailSmtpsPort || emailStarttlsPort || 2525;
+
+  const emailDomain = process.env.CLOUDRON_EMAIL_DOMAIN || '';
+  const rawEmailDomains = (process.env.CLOUDRON_EMAIL_DOMAINS || '')
+    .split(/[\s,;]+/)
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  const emailDomains = Array.from(
+    new Set([emailDomain.trim().toLowerCase(), ...rawEmailDomains].filter(Boolean))
+  );
+  const emailServerHost = process.env.CLOUDRON_EMAIL_SERVER_HOST || '';
+
   const imapHost = process.env.CLOUDRON_MAIL_IMAP_SERVER || process.env.IMAP_HOST || '';
   const imapImapsPort = Number(process.env.CLOUDRON_MAIL_IMAPS_PORT || 0);
   const imapPlainPort = Number(process.env.CLOUDRON_MAIL_IMAP_PORT || process.env.IMAP_PORT || 0);
@@ -110,7 +155,8 @@ function loadConfig(): HoiConfig {
   const imapUser = process.env.CLOUDRON_MAIL_IMAP_USERNAME || process.env.IMAP_USER || '';
   const imapPass = process.env.CLOUDRON_MAIL_IMAP_PASSWORD || process.env.IMAP_PASS || '';
   const imapTo = process.env.CLOUDRON_MAIL_TO || process.env.MAIL_TO || '';
-  const imapDomain = process.env.CLOUDRON_MAIL_TO_DOMAIN || process.env.MAIL_DOMAIN || 'hoi.local';
+  const imapDomain =
+    process.env.CLOUDRON_MAIL_TO_DOMAIN || emailDomain || process.env.MAIL_DOMAIN || 'hoi.local';
 
   const smtpHost = process.env.CLOUDRON_MAIL_SMTP_SERVER || process.env.SMTP_HOST || '';
   const smtpSmtpsPort = Number(process.env.CLOUDRON_MAIL_SMTPS_PORT || 0);
@@ -123,12 +169,24 @@ function loadConfig(): HoiConfig {
   const smtpFrom = process.env.CLOUDRON_MAIL_FROM || process.env.SMTP_FROM || `hoi@${imapDomain}`;
   const smtpFromDisplayName =
     process.env.CLOUDRON_MAIL_FROM_DISPLAY_NAME || process.env.SMTP_FROM_NAME || '';
-  const smtpDomain = process.env.CLOUDRON_MAIL_DOMAIN || imapDomain;
+  const smtpDomain = process.env.CLOUDRON_MAIL_DOMAIN || emailDomain || imapDomain;
 
   const oidcIssuer = process.env.CLOUDRON_OIDC_ISSUER || process.env.OIDC_ISSUER || '';
   const oidcClientId = process.env.CLOUDRON_OIDC_CLIENT_ID || process.env.OIDC_CLIENT_ID || '';
   const oidcClientSecret =
     process.env.CLOUDRON_OIDC_CLIENT_SECRET || process.env.OIDC_CLIENT_SECRET || '';
+
+  // Optional readonly Cloudron API token to auto-discover all assigned mailboxes (user + group mailboxes)
+  let derivedApiOrigin = '';
+  if (oidcIssuer) {
+    try {
+      derivedApiOrigin = new URL(oidcIssuer).origin;
+    } catch {
+      derivedApiOrigin = '';
+    }
+  }
+  const cloudronApiOrigin = (process.env.CLOUDRON_API_ORIGIN || derivedApiOrigin).replace(/\/$/, '');
+  const cloudronApiToken = (process.env.CLOUDRON_API_TOKEN || '').trim();
 
   const demoModeEnv = process.env.HOI_DEMO_MODE;
   const demoMode =
@@ -151,6 +209,26 @@ function loadConfig(): HoiConfig {
     cloudron: {
       isCloudron,
       appDomain: process.env.CLOUDRON_APP_DOMAIN || null,
+      email: {
+        enabled: Boolean(emailImapHost || emailSmtpHost),
+        imapHost: emailImapHost,
+        imapPort: emailImapEffectivePort,
+        imapsPort: emailImapsPort || 993,
+        imapSecure: emailImapSecure,
+        smtpHost: emailSmtpHost,
+        smtpPort: emailSmtpEffectivePort,
+        smtpsPort: emailSmtpsPort || 465,
+        starttlsPort: emailStarttlsPort || 587,
+        smtpSecure: emailSmtpSecure,
+        domain: emailDomain || emailDomains[0] || '',
+        domains: emailDomains,
+        serverHost: emailServerHost,
+      },
+      api: {
+        enabled: Boolean(cloudronApiOrigin && cloudronApiToken),
+        origin: cloudronApiOrigin,
+        token: cloudronApiToken,
+      },
       imap: {
         enabled: Boolean(imapHost && imapUser && imapPass),
         host: imapHost,

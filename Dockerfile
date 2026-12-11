@@ -14,10 +14,25 @@ COPY web ./web
 
 RUN npm run build
 
+# Install production-only server dependencies into a clean layer
+FROM node:22-bookworm-slim AS prod-deps
+
+WORKDIR /deps
+
+COPY package.json package-lock.json* ./
+COPY server/package.json ./server/
+COPY web/package.json ./web/
+
+RUN npm ci --omit=dev --workspace=server || npm install --omit=dev --workspace=server
+
 # =============================================================================
 # Production Runtime (Read-Only Rootfs Compatible for Cloudron)
 # =============================================================================
 FROM node:22-bookworm-slim AS runtime
+
+LABEL org.opencontainers.image.source="https://github.com/patattzel/hoi"
+LABEL org.opencontainers.image.description="HOI — Calm self-hosted email & calendar app for Cloudron"
+LABEL org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -34,7 +49,7 @@ WORKDIR /app/code
 COPY package.json ./
 COPY server/package.json ./server/
 COPY web/package.json ./web/
-COPY --from=builder /build/node_modules ./node_modules
+COPY --from=prod-deps /deps/node_modules ./node_modules
 COPY --from=builder /build/server/dist ./server/dist
 COPY --from=builder /build/web/dist ./web/dist
 COPY start.sh /app/code/start.sh

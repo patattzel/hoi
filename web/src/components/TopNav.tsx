@@ -10,6 +10,7 @@ import {
   Inbox,
   Keyboard,
   Layers,
+  LogOut,
   Menu,
   Moon,
   PenSquare,
@@ -32,6 +33,7 @@ interface TopNavProps {
   view: ViewMode;
   searchQuery: string;
   demoMode: boolean;
+  showLogout?: boolean;
   onSelectView: (v: ViewMode) => void;
   onOpenPalette: () => void;
   onClearSearch: () => void;
@@ -39,6 +41,7 @@ interface TopNavProps {
   onToggleTheme: () => void;
   onToggleLocale: () => void;
   onOpenShortcuts: () => void;
+  onLogout?: () => void;
   onSimulate: (preset: 'new_person' | 'tracked_newsletter' | 'spam_cold') => void;
 }
 
@@ -48,6 +51,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   view,
   searchQuery,
   demoMode,
+  showLogout,
   onSelectView,
   onOpenPalette,
   onClearSearch,
@@ -55,6 +59,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   onToggleTheme,
   onToggleLocale,
   onOpenShortcuts,
+  onLogout,
   onSimulate,
 }) => {
   const t = strings[user.locale];
@@ -430,6 +435,20 @@ export const TopNav: React.FC<TopNavProps> = ({
                   >
                     <Keyboard size={13} /> <kbd>?</kbd>
                   </button>
+
+                  {showLogout && onLogout && (
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-ghost"
+                      title="Abmelden"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onLogout();
+                      }}
+                    >
+                      <LogOut size={13} />
+                    </button>
+                  )}
                 </div>
               </div>
             )}

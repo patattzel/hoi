@@ -1,0 +1,56 @@
+{
+  "stable": true,
+  "versions": {
+    "1.0.0": {
+      "manifest": {
+        "id": "io.github.patattzel.hoi",
+        "title": "HOI",
+        "author": "patattzel",
+        "description": "**HOI** ist eine ruhige, selbst gehostete E-Mail- und Kalender-App für Cloudron – inspiriert von HEY.com und Fizzy, gestaltet mit viel Ruhe, klarer Typografie und konsequentem Datenschutz.\n\n### E-Mail ohne Lärm\n- **The Screener**: Jeder neue Absender landet zuerst im Screener – du entscheidest mit einem Klick: *Imbox*, *The Feed*, *Paper Trail* oder *Blockieren*.\n- **Imbox, The Feed & Paper Trail**: Wichtige Menschen in der Imbox, Newsletter im entspannten Magazin-Feed, Belege & Quittungen sauber im Paper Trail.\n- **Workflow-Werkzeuge**: *Reply Later* + ablenkungsfreies *Focus & Reply*, *Set Aside*, zeitgesteuertes *Bubble Up*, *Golden Tickets*, Thread-Checklisten (*Steps*), *Private Notes*, *Clip It*, *Merge Threads*, globale *Files*-Ansicht & *HOI World* (Blog + RSS + Newsletter).\n- **Spy-Pixel-Blocker & Image-Proxy**: Tracking-Pixel werden beim Eingang erkannt, gezählt und entfernt; externe Bilder über einen signierten Datenschutz-Proxy geladen.\n\n### HOI Calendar\n- **Horizontale Tages-Timeline** mit *Focus Gaps* und 1-Klick-Zeiterfassung.\n- **Ruhige Wochenansicht** mit *Day Labels*, Countdowns, *Circled* & *Maybe*-Terminen, *Sometime This Week* und 7-Tage-Habits-Matrix.\n- **Linearer Jahreskalender** (12 Monate als durchlaufender Wandplaner).\n- **RFC 5545 `.ics`-Export & 1-Klick-Import** von Kalendereinladungen direkt aus E-Mails.\n\n### Cloudron-Integration\n- **Cloudron OIDC (SSO mit PKCE)**: Nahtlose Anmeldung mit deinem Cloudron-Benutzerkonto inkl. 2FA.\n- **Cloudron `email`-Addon**: Jeder angemeldete Benutzer verbindet seine in Cloudron zugeteilten persönlichen und Gruppen-Postfächer über den internen Cloudron-Mailserver (AES-256-GCM verschlüsselt gespeichert).",
+        "changelog": "* Erste Veröffentlichung von HOI als Cloudron Community App\n* Vollständiger HEY- & Fizzy-inspirierter E-Mail-Workflow (Screener, Imbox, Feed, Paper Trail, Focus & Reply, Set Aside, Bubble Up, Spy-Pixel-Blocker, Notes, Clips, Files, HOI World)\n* Integrierter HOI Calendar (Horizontale Tages-Timeline, Wochenansicht mit Habits & Sometime This Week, Linearer Jahreskalender, .ics-Import & -Export)\n* Cloudron OIDC (PKCE) Login und Multi-Mailbox-Anbindung über das Cloudron `email`-Addon (persönliche & Gruppen-Postfächer)",
+        "postInstallMessage": "### Erste Schritte mit HOI auf Cloudron\n\n1. **Per Cloudron OIDC anmelden**: Öffne HOI und melde dich direkt mit deinem Cloudron-Benutzerkonto an.\n2. **Zugeteilte Postfächer verbinden**: Öffne in HOI *Einstellungen → Cloudron-Postfächer verbinden*. Wähle dein primäres Postfach sowie optional weitere dir in Cloudron zugeteilte persönliche oder Gruppen-Postfächer aus und gib einmalig dein Cloudron-Passwort bzw. ein Cloudron E-Mail-App-Passwort (bei aktivierter 2FA) ein.\n3. **Optional – Automatische Postfach-Erkennung für alle Domains & Gruppen**: Wenn du möchtest, dass HOI allen Benutzern ihre zugeteilten Cloudron-Postfächer automatisch als Auswahl-Liste anzeigt, hinterlege in den Cloudron-App-Umgebungsvariablen ein **Read-Only Cloudron API-Token** als `CLOUDRON_API_TOKEN`.\n\nDie Zugangsdaten werden verschlüsselt (`AES-256-GCM`) in der App-Datenbank gespeichert; die Zugriffsberechtigung für jedes Postfach wird direkt vom Cloudron-Mailserver geprüft.",
+        "tagline": "Ruhige, selbst gehostete E-Mail & Kalender – mit Screener, Spy-Pixel-Blocker & Cloudron OIDC",
+        "version": "1.0.0",
+        "manifestVersion": 2,
+        "healthCheckPath": "/api/health",
+        "httpPort": 3000,
+        "memoryLimit": 536870912,
+        "minBoxVersion": "9.1.0",
+        "website": "https://github.com/patattzel/hoi",
+        "packageUrl": "https://github.com/patattzel/hoi",
+        "packagerName": "patattzel",
+        "packagerUrl": "https://github.com/patattzel",
+        "contactEmail": "patattzel@users.noreply.github.com",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/hoi/main/logo.png",
+        "mediaLinks": [
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/imbox-light.png",
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/calendar-week.png",
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/calendar-day.png",
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/calendar-year.png"
+        ],
+        "tags": [
+          "email",
+          "webmail",
+          "calendar",
+          "productivity",
+          "privacy",
+          "rss"
+        ],
+        "addons": {
+          "postgresql": {},
+          "redis": {},
+          "localstorage": {},
+          "email": {},
+          "oidc": {
+            "loginRedirectUri": "/api/auth/oidc/callback",
+            "logoutRedirectUri": "/"
+          }
+        },
+        "dockerImage": "ghcr.io/patattzel/hoi:1.0.0"
+      },
+      "creationDate": "Fri, 11 Dec 2026 19:36:01 GMT",
+      "ts": "Fri, 11 Dec 2026 19:36:01 GMT",
+      "publishState": "published"
+    }
+  }
+}

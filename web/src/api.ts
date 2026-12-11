@@ -38,12 +38,14 @@ export const api = {
   me: () =>
     request<{
       user: User;
+      accounts: import('./types').MailAccount[];
       cloudron: {
         isCloudron: boolean;
         oidcEnabled: boolean;
         providerName: string;
         imapEnabled: boolean;
         smtpEnabled: boolean;
+        emailAddon: import('./types').CloudronEmailAddonInfo;
         demoMode: boolean;
       };
     }>('/api/auth/me'),
@@ -54,7 +56,7 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
 
-  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  logout: () => request<{ ok: boolean; logoutUrl?: string | null }>('/api/auth/logout', { method: 'POST' }),
 
   summary: () => request<Summary>('/api/summary'),
 
@@ -142,6 +144,7 @@ export const api = {
     cc?: string;
     subject: string;
     body: string;
+    fromAccountId?: string;
     threadId?: string;
     inReplyTo?: string;
     clearReplyLater?: boolean;
@@ -152,6 +155,7 @@ export const api = {
     if (payload.cc) fd.append('cc', payload.cc);
     fd.append('subject', payload.subject);
     fd.append('body', payload.body);
+    if (payload.fromAccountId) fd.append('fromAccountId', payload.fromAccountId);
     if (payload.threadId) fd.append('threadId', payload.threadId);
     if (payload.inReplyTo) fd.append('inReplyTo', payload.inReplyTo);
     if (payload.clearReplyLater) fd.append('clearReplyLater', 'true');
@@ -245,8 +249,24 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  setPrimaryMailAccount: (id: string) =>
+    request<{ ok: boolean }>(`/api/settings/accounts/${id}/primary`, { method: 'PATCH' }),
+
   deleteMailAccount: (id: string) =>
     request<{ ok: boolean }>(`/api/settings/accounts/${id}`, { method: 'DELETE' }),
+
+  cloudronMailboxes: () =>
+    request<import('./types').CloudronMailboxesResponse>('/api/cloudron/mailboxes'),
+
+  connectCloudronMailboxes: (payload: { mailboxes: string[]; password: string }) =>
+    request<{
+      ok: boolean;
+      connected: Array<{ id: string; email_address: string; label: string }>;
+      failed: Array<{ email: string; error: string }>;
+    }>('/api/cloudron/mailboxes/connect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   syncImap: () =>
     request<{ ok: boolean; synced: number; errors: string[] }>('/api/settings/sync', {

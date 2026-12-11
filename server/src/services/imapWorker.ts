@@ -2,6 +2,7 @@ import { ImapFlow } from 'imapflow';
 import { DbClient } from '../db/client.js';
 import { config } from '../config.js';
 import { ingestRawMimeEmail } from './ingestion.js';
+import { decryptSecret } from './crypto.js';
 
 interface ImapAccountConfig {
   id: string;
@@ -21,7 +22,7 @@ export class ImapSyncWorker {
   constructor(private readonly db: DbClient) {}
 
   start(): void {
-    // Poll every 45 seconds (works reliably across both Cloudron recvmail and external IMAP)
+    // Poll every 45 seconds (works reliably across Cloudron email addon, recvmail, and external IMAP)
     this.timer = setInterval(() => {
       void this.syncAllAccounts().catch((err) => {
         console.error('[HOI IMAP] Background sync error:', err?.message || err);
@@ -45,34 +46,45 @@ export class ImapSyncWorker {
     if (this.syncing) return { synced: 0, errors: [] };
     this.syncing = true;
 
+    try {
+      const accounts = await this.loadAccounts();
+      return await this.runSyncBatch(accounts);
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  async syncUserAccounts(userId: string): Promise<{ synced: number; errors: string[] }> {
+    const accounts = await this.loadAccounts(userId);
+    return await this.runSyncBatch(accounts);
+  }
+
+  private async runSyncBatch(
+    accounts: ImapAccountConfig[]
+  ): Promise<{ synced: number; errors: string[] }> {
     let synced = 0;
     const errors: string[] = [];
 
-    try {
-      const accounts = await this.loadAccounts();
-      for (const acc of accounts) {
-        try {
-          const count = await this.syncAccount(acc);
-          synced += count;
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          errors.push(`${acc.host}: ${message}`);
-          if (acc.id !== 'cloudron-env') {
-            await this.db.query(
-              `UPDATE mail_accounts SET last_error = $1 WHERE id = $2`,
-              [message, acc.id]
-            );
-          }
+    for (const acc of accounts) {
+      try {
+        const count = await this.syncAccount(acc);
+        synced += count;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        errors.push(`${acc.user} (${acc.host}): ${message}`);
+        if (acc.id !== 'cloudron-env') {
+          await this.db.query(
+            `UPDATE mail_accounts SET last_error = $1 WHERE id = $2`,
+            [message, acc.id]
+          );
         }
       }
-    } finally {
-      this.syncing = false;
     }
 
     return { synced, errors };
   }
 
-  private async loadAccounts(): Promise<ImapAccountConfig[]> {
+  private async loadAccounts(filterUserId?: string): Promise<ImapAccountConfig[]> {
     const result: ImapAccountConfig[] = [];
 
     const dbAccounts = await this.db.query<{
@@ -85,9 +97,14 @@ export class ImapSyncWorker {
       imap_pass: string;
       last_uid: number;
     }>(
-      `SELECT id, user_id, imap_host, imap_port, imap_secure, imap_user, imap_pass, last_uid
-       FROM mail_accounts
-       WHERE enabled = TRUE AND imap_host != '' AND imap_user != ''`
+      filterUserId
+        ? `SELECT id, user_id, imap_host, imap_port, imap_secure, imap_user, imap_pass, last_uid
+           FROM mail_accounts
+           WHERE user_id = $1 AND enabled = TRUE AND imap_host != '' AND imap_user != ''`
+        : `SELECT id, user_id, imap_host, imap_port, imap_secure, imap_user, imap_pass, last_uid
+           FROM mail_accounts
+           WHERE enabled = TRUE AND imap_host != '' AND imap_user != ''`,
+      filterUserId ? [filterUserId] : []
     );
 
     for (const row of dbAccounts.rows) {
@@ -98,13 +115,13 @@ export class ImapSyncWorker {
         port: row.imap_port,
         secure: row.imap_secure,
         user: row.imap_user,
-        pass: row.imap_pass,
+        pass: decryptSecret(row.imap_pass),
         lastUid: row.last_uid || 0,
       });
     }
 
-    // Also automatically include Cloudron recvmail addon if configured and not already in mail_accounts
-    if (config.cloudron.imap.enabled && result.length === 0) {
+    // Legacy single-mailbox Cloudron recvmail fallback (only when NOT using multi-user `email` addon)
+    if (!filterUserId && config.cloudron.imap.enabled && !config.cloudron.email.enabled && result.length === 0) {
       const firstUser = await this.db.query<{ id: string }>(
         `SELECT id FROM users ORDER BY created_at ASC LIMIT 1`
       );
