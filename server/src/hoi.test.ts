@@ -2016,3 +2016,90 @@ test('CLOUDRON_OIDC_DISCOVERY_URL-only setup and id_token claims work completely
 
 
 
+
+test('Trash preserves notes, isolates accounts, rejects unknown IDs and keeps new replies visible', async () => {
+  resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  const user = await getOrCreateDefaultUser(db);
+  const worker = new ImapSyncWorker(db);
+  const app = createApp(db, worker, new BubbleUpWorker(db));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const addr = server.address() as net.AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}/api`;
+    const mail = {
+      userId: user.id, from: { name: 'Test', address: 'a@example.test' },
+      to: [{name: 'Test', address: user.email}], subject: 'A quiet morning',
+      text: 'Test content', forceBox: 'imbox' as const,
+    };
+    const first = await ingestEmail(db, { ...mail, rfcMessageId: '<first@example.test>' });
+    const second = await ingestEmail(db, { ...mail, subject: 'Another subject' });
+    const cookie = (await fetch(base + '/auth/me')).headers.get('set-cookie')?.split(';')[0] || '';
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+    const post = (path: string, body: unknown) => fetch(base + path, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+    const list = async (box: string) =>
+      (await (await fetch(base + '/threads?box=' + box, {headers})).json()).threads.map((t: {id:string}) => t.id);
+    const ids = [first.threadId, second.threadId];
+    assert.equal((await post('/threads/trash', {ids})).status, 400);
+    assert.deepEqual(await worker.moveTrash('someone-else', ids, false), {moved: [], failed: ids});
+    await post('/notes', {threadId: first.threadId, content: 'Private'});
+    const result = await (await post('/threads/trash', {ids: [...ids, first.threadId, 'missing'], restore:false})).json();
+    assert.deepEqual(result, { moved: ids, failed: ['missing'] });
+    assert.deepEqual(await list('imbox'), []);
+    assert.deepEqual(await list('everything&q=Private'), []);
+    assert.deepEqual((await list('trash')).sort(), [...ids].sort());
+    const reply = await ingestEmail(db, { ...mail, inReplyTo:'<first@example.test>' });
+    assert.notEqual(reply.threadId, first.threadId);
+    assert.deepEqual(await list('imbox'), [reply.threadId]);
+    assert.deepEqual((await (await post('/threads/trash', {ids, restore:true})).json()).moved, ids);
+    assert.deepEqual(await list('trash'), []);
+    assert.deepEqual(await list('everything&q=Private'), [first.threadId]);
+    assert.equal((await fetch(base + '/threads/' + first.threadId, {headers,method:'DELETE'})).status, 200);
+    assert.deepEqual(await list('trash'), [first.threadId]);
+  } finally {
+    server.close();
+    await db.close();
+  }
+});
+
+test('IMAP trash verifies identity, maps changed UIDs and refuses ambiguous or unsafe moves', async () => {
+  const { moveMessage } = await import('./services/trash.js');
+  const message = {
+    id: 'local', account_id: 'account', imap_uid: 1, imap_folder: 'Archive',
+    direction: 'inbound', rfc_message_id: '<original@example.test>', trash_origin: null,
+  };
+  let path = '';
+  const moves: string[] = [];
+  const capabilities = new Map([['MOVE', true]]);
+  const client = {
+    capabilities,
+    async getMailboxLock(name: string) {
+      assert.equal(path, '');
+      path = name;
+      return {release: () => { path = ''; }};
+    },
+    async fetchOne(uid: string) {
+      return {envelope: {messageId: uid === '1' ? '<different@example.test>' : message.rfc_message_id}};
+    },
+    async search() { return [23]; },
+    async messageMove(uid: string, target: string) {
+      moves.push(`${path}:${uid}->${target}`);
+      return {uidMap: new Map([[23,45], [45,78]])};
+    },
+  };
+  const box = {client: client as unknown as import('imapflow').ImapFlow, trash:'Papierkorb', sent:'Sent'};
+  const trashed = await moveMessage(box, message, false);
+  assert.deepEqual(trashed, {imap_uid:45, imap_folder:'Papierkorb', trash_origin:'Archive'});
+  const restored = await moveMessage(box, {...message, ...trashed}, true);
+  assert.deepEqual(restored, {imap_uid:78, imap_folder:'Archive', trash_origin:null});
+  client.search = async () => [23,24];
+  await assert.rejects(moveMessage(box, message, false), /Ambiguous/);
+  capabilities.clear();
+  await assert.rejects(moveMessage(box, message, false), /MOVE unavailable/);
+  assert.deepEqual(moves, ['Archive:23->Papierkorb', 'Papierkorb:45->Archive']);
+  assert.equal(path, '');
+});

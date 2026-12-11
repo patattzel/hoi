@@ -22,7 +22,7 @@ import {
   Settings,
   ShieldCheck,
   Users,
-  VolumeX,
+  VolumeX, Trash2,
 } from 'lucide-react';
 import type { LayoutMode, Summary, ThemeId, User, ViewMode } from '../types';
 import { strings, THEME_META } from '../i18n';
@@ -365,6 +365,11 @@ export const TopNav: React.FC<TopNavProps> = ({
                     <span className="launcher-item-left">
                       <VolumeX size={14} /> {t.ignored}
                     </span>
+                  </button>
+                  <button type="button" id="menu-trash"
+                    className={`launcher-item ${view === 'trash' ? 'active' : ''}`}
+                    onClick={() => go('trash')}>
+                    <span className="launcher-item-left"><Trash2 size={14} /> {t.trash}</span>
                   </button>
                   <button
                     id="menu-settings"

@@ -379,11 +379,11 @@ export function createApiRouter(
              COUNT(*) FILTER (WHERE is_waiting_on = TRUE)::text AS waiting_on_count,
              COUNT(*) FILTER (WHERE bubble_up_at IS NOT NULL AND bubble_up_at > NOW())::text AS bubble_up_scheduled_count,
              COUNT(*) FILTER (WHERE bubbled_up = TRUE AND is_ignored = FALSE)::text AS bubbled_up_count
-           FROM threads WHERE ${threadWhere}`,
+           FROM threads WHERE trashed_at IS NULL AND ${threadWhere}`,
           threadParams
         ),
         db.query<{ total: string }>(
-          `SELECT COALESCE(SUM(spy_pixels_blocked_total), 0)::text AS total FROM threads WHERE ${threadWhere}`,
+          `SELECT COALESCE(SUM(spy_pixels_blocked_total), 0)::text AS total FROM threads WHERE trashed_at IS NULL AND ${threadWhere}`,
           threadParams
         ),
         db.query<{
@@ -397,7 +397,7 @@ export function createApiRouter(
                   COUNT(*) FILTER (WHERE box = 'imbox' AND is_seen = FALSE AND is_ignored = FALSE AND (bubble_up_at IS NULL OR bubble_up_at <= NOW()))::int AS imbox_unseen,
                   COUNT(*) FILTER (WHERE box != 'blocked')::int AS total_count
            FROM threads
-           WHERE user_id = $1 AND account_id IS NOT NULL
+           WHERE user_id = $1 AND account_id IS NOT NULL AND trashed_at IS NULL
            GROUP BY account_id`,
           [userId]
         ),
@@ -630,7 +630,7 @@ export function createApiRouter(
         db.query(
           `SELECT id, subject, snippet, box, is_seen, is_golden, is_waiting_on, last_message_at, message_count, has_attachments
            FROM threads
-           WHERE user_id = $1 AND LOWER(primary_sender_email) = LOWER($2)
+           WHERE user_id = $1 AND trashed_at IS NULL AND LOWER(primary_sender_email) = LOWER($2)
            ORDER BY last_message_at DESC
            LIMIT 25`,
           [userId, sender.email]
@@ -641,7 +641,7 @@ export function createApiRouter(
            FROM attachments a
            JOIN messages m ON m.id = a.message_id
            JOIN threads t ON t.id = a.thread_id
-           WHERE a.user_id = $1 AND LOWER(m.from_email) = LOWER($2)
+           WHERE a.user_id = $1 AND t.trashed_at IS NULL AND LOWER(m.from_email) = LOWER($2)
            ORDER BY m.received_at DESC
            LIMIT 25`,
           [userId, sender.email]
@@ -737,7 +737,8 @@ export function createApiRouter(
       const accountId = String(req.query.accountId || '').trim();
 
       const params: unknown[] = [userId];
-      const conditions: string[] = ['t.user_id = $1'];
+      const conditions: string[] = ['t.user_id = $1',
+        box === 'trash' ? 't.trashed_at IS NOT NULL' : 't.trashed_at IS NULL'];
 
       if (accountId && accountId !== 'all') {
         params.push(accountId);
@@ -786,7 +787,7 @@ export function createApiRouter(
         )`);
       }
 
-      const orderBy =
+      const orderBy = box === 'trash' ? 't.trashed_at DESC' :
         box === 'imbox'
           ? 't.is_golden DESC, t.bubbled_up DESC, t.last_message_at DESC'
           : box === 'bubble_up'
@@ -828,7 +829,7 @@ export function createApiRouter(
         steps_done: number;
       }>(
         `SELECT t.id, t.account_id, t.mailbox_email, t.subject, t.original_subject, t.snippet, t.box,
-                t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored, t.is_golden,
+                t.trashed_at, t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored, t.is_golden,
                 t.is_waiting_on, t.waiting_since,
                 t.bubble_up_at, t.bubbled_up, t.last_message_at, t.message_count,
                 t.has_attachments, t.spy_pixels_blocked_total,
@@ -1121,7 +1122,7 @@ export function createApiRouter(
       }
 
       const check = await db.query<{ id: string }>(
-        `SELECT id FROM threads WHERE user_id = $1 AND id IN ($2, $3)`,
+        `SELECT id FROM threads WHERE user_id = $1 AND trashed_at IS NULL AND id IN ($2, $3)`,
         [userId, targetThreadId, sourceThreadId]
       );
       if (check.rows.length < 2) {
@@ -1300,10 +1301,28 @@ export function createApiRouter(
     }
   });
 
+  router.post('/threads/trash', async (req: AuthedRequest, res, next) => {
+    try {
+      const { ids, restore } = req.body || {};
+      if (!Array.isArray(ids) || !ids.length || ids.length > 100 ||
+          ids.some(id => typeof id !== 'string' || !id) || typeof restore !== 'boolean') {
+        res.status(400).json({ error: 'Invalid selection' });
+        return;
+      }
+      res.json(await imapWorker.moveTrash(req.user!.id, ids, restore));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Older clients must never bypass the recoverable trash.
   router.delete('/threads/:id', async (req: AuthedRequest, res, next) => {
     try {
-      const userId = req.user!.id;
-      await db.query(`DELETE FROM threads WHERE id = $1 AND user_id = $2`, [req.params.id, userId]);
+      const result = await imapWorker.moveTrash(req.user!.id, [String(req.params.id)], false);
+      if (!result.moved.length) {
+        res.status(409).json({ error: 'Move failed' });
+        return;
+      }
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -1709,7 +1728,7 @@ export function createApiRouter(
       if (result.threadIds.length > 0) {
         const tRes = await db.query(
           `SELECT t.id, t.account_id, t.mailbox_email, t.subject, t.original_subject, t.snippet, t.box,
-                  t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored, t.is_golden,
+                  t.trashed_at, t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored, t.is_golden,
                   t.is_waiting_on, t.waiting_since,
                   t.bubble_up_at, t.bubbled_up, t.last_message_at, t.message_count,
                   t.has_attachments, t.spy_pixels_blocked_total,
@@ -1717,7 +1736,7 @@ export function createApiRouter(
                   s.avatar_color, s.id AS sender_id, COALESCE(s.is_bundled, FALSE) AS sender_bundled
            FROM threads t
            LEFT JOIN senders s ON s.user_id = t.user_id AND LOWER(s.email) = LOWER(t.primary_sender_email)
-           WHERE t.user_id = $1 AND t.id = ANY($2::text[])
+           WHERE t.user_id = $1 AND t.trashed_at IS NULL AND t.id = ANY($2::text[])
            ORDER BY t.last_message_at DESC`,
           [userId, result.threadIds]
         );
@@ -1948,7 +1967,7 @@ export function createApiRouter(
          FROM attachments a
          JOIN threads t ON t.id = a.thread_id
          JOIN messages m ON m.id = a.message_id
-         WHERE ${conds.join(' AND ')}
+         WHERE t.trashed_at IS NULL AND ${conds.join(' AND ')}
          ORDER BY m.received_at DESC
          LIMIT 200`,
         params

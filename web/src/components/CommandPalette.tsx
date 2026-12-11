@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
+  Archive, Trash2,
   BellRing,
   BookOpen,
   Calendar,
@@ -240,6 +240,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onNavigate('senders');
           onClose();
         },
+      },
+      {
+        id: 'nav-trash',
+        group: 'navigate',
+        label: t.trash,
+        icon: <Trash2 size={15} />,
+        run: () => { onNavigate('trash'); onClose(); },
       },
       {
         id: 'nav-everything',

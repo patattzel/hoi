@@ -3,7 +3,7 @@ import { Pinboard } from './Pinboard';
 import { PanelsTopLeft, ArrowRight, Inbox } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Award,
+  Trash2, Undo2, Award,
   BellRing,
   BookOpen,
   Calendar,
@@ -68,6 +68,8 @@ interface ThreadListViewProps {
   activeSplitThreadId?: string | null;
   layoutMode?: LayoutMode;
   onOpenThread: (threadId: string) => void;
+  onTrash: (ids: string[], restore: boolean) => void;
+  movingTrash: boolean;
   onQuickPatch: (threadId: string, patch: Record<string, unknown>, toast?: string) => void;
   onBulkPatch: (threadIds: string[], patch: Record<string, unknown>, toast?: string) => void;
   onMergeTwo: (targetId: string, sourceId: string) => void;
@@ -94,7 +96,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
   activeSplitThreadId,
   layoutMode = 'desk',
   onOpenThread,
-  onQuickPatch,
+  onTrash, movingTrash, onQuickPatch,
   onBulkPatch,
   onMergeTwo,
   onPreviewFile,
@@ -209,6 +211,23 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     if (focusedIndex >= 0) document.querySelector('.thread-row.focused')?.scrollIntoView({block: 'nearest'});
   }, [focusedIndex]);
 
+  const restoring = view === 'trash' && !searchQuery;
+  const swipe = React.useRef<{x: number; y: number; id: string} | null>(null);
+  const moveSelection = (ids: string[]) => {
+    if (!ids.length || movingTrash) return;
+    setSelectedIds([]);
+    setFocusedIndex(-1);
+    onTrash(ids, restoring);
+  };
+  const moveButton = (th: ThreadSummary) => (
+    <button type="button" className="row-note trash-action" disabled={movingTrash}
+      title={restoring ? t.restore : t.toTrash}
+      aria-label={(restoring ? t.restore : t.toTrash) + ' · ' + th.subject}
+      onClick={e => { e.stopPropagation(); moveSelection([th.id]); }}>
+      {restoring ? <><Undo2 size={16}/>{t.restore}</> : <Trash2 size={16}/>}
+    </button>
+  );
+
   // Keyboard navigation in list views (j/k, Enter, x, e, l, s, t, w, i)
   useEffect(() => {
     const listModes: ViewMode[] = [
@@ -220,18 +239,33 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
       'waiting_on',
       'everything',
       'sent',
-      'ignored',
+      'ignored', 'trash',
     ];
     if (!listModes.includes(view)) return;
 
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey) {
+      const deleteSelection = e.key === 'Delete' && (e.target as HTMLElement)?.matches('.row-checkbox');
+      if ((tag === 'INPUT' && !deleteSelection) || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey) {
         return;
       }
       if (!threads.length || document.querySelector('dialog[open]') || e.defaultPrevented ||
           (tag === 'BUTTON' && e.key === 'Enter')) return;
 
+      if (e.key === 'Delete') {
+        if (restoring || e.repeat || e.altKey || e.shiftKey || movingTrash ||
+            (e.target as HTMLElement)?.isContentEditable || document.querySelector('.modal-backdrop, .hoi-launcher-menu')) return;
+        const rowId = (e.target as HTMLElement)?.closest<HTMLElement>('[data-row-id]')?.dataset.rowId;
+        const focused = document.querySelector<HTMLElement>('.thread-row.focused')?.dataset.rowId;
+        const id = rowId || focused || (window.innerWidth >= 980 ? activeSplitThreadId : null);
+        const ids = selectedIds.length ? selectedIds.filter(id => indexMap.has(id)) : id ? [id] : [];
+        if (ids.length) {
+          e.preventDefault();
+          moveSelection(ids);
+        }
+        return;
+      }
+      if (restoring && !['j','k','ArrowDown','ArrowUp','Enter','x','X'].includes(e.key)) return;
       if (e.key === 'n' && !activeSplitThreadId && threads[focusedIndex] &&
           (view === 'imbox' || searchQuery || !['bubble_up', 'paper_trail'].includes(view))) {
         e.preventDefault();
@@ -294,7 +328,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, threads, focusedIndex, activeSplitThreadId, searchQuery, locale, onOpenThread, onQuickPatch, onOpenSenderDossier, t]);
+  }, [view, threads, focusedIndex, selectedIds, movingTrash, onTrash, activeSplitThreadId, searchQuery, locale, onOpenThread, onQuickPatch, onOpenSenderDossier, t]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -470,6 +504,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                     </div>
 
                     <div className="feed-card-footer">
+                      {moveButton(thread)}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <button
                           type="button"
@@ -626,6 +661,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                   </div>
 
                   <div className="paper-chips" onClick={(e) => e.stopPropagation()}>
+                      {moveButton(thread)}
                     {(thread.attachments || []).map((att) => (
                       <button
                         key={att.id}
@@ -743,6 +779,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                     </div>
 
                     <div className="paper-chips" onClick={(e) => e.stopPropagation()}>
+                      {moveButton(thread)}
                       {(thread.attachments || []).map((att) => (
                         <button
                           key={att.id}
@@ -832,6 +869,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                   </div>
 
                   <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                    {moveButton(th)}
                     {!th.bubbled_up && (
                       <button
                         type="button"
@@ -889,6 +927,34 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     return (
       <div
         key={thread.id}
+        data-row-id={thread.id}
+        onTouchStart={e => {
+          const touch = e.touches[0];
+          swipe.current = e.touches.length === 1 && !movingTrash &&
+            !(e.target as HTMLElement).closest('input,.thread-right') ?
+            {x:touch.clientX, y:touch.clientY, id:thread.id} : null;
+        }}
+        onTouchMove={e => {
+          const start = swipe.current;
+          if (!start) return;
+          const point = e.touches[0];
+          if (e.touches.length !== 1 || Math.abs(point.clientY - start.y) > 32) {
+            swipe.current = null;
+            e.currentTarget.removeAttribute('data-swipe');
+          } else if (start.x - point.clientX > 85) {
+            e.currentTarget.dataset.swipe = restoring ? t.restore : t.delete;
+          } else e.currentTarget.removeAttribute('data-swipe');
+        }}
+        onTouchCancel={e => { swipe.current = null; e.currentTarget.removeAttribute('data-swipe'); }}
+        onTouchEnd={e => {
+          const start = swipe.current;
+          swipe.current = null;
+          e.currentTarget.removeAttribute('data-swipe');
+          const end = e.changedTouches[0];
+          if (start?.id === thread.id && start.x - end.clientX > 85 && Math.abs(start.y - end.clientY) < 32) {
+            moveSelection([thread.id]);
+          }
+        }}
         className={`thread-row ${thread.is_seen ? 'seen' : 'unseen'} ${
           thread.is_golden ? 'golden' : ''
         } ${isFocused ? 'focused' : ''} ${isSelected || isActiveSplit ? 'selected' : ''}`}
@@ -1017,9 +1083,12 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             </div>
           )}
 
-          <button className="row-note" title={t.addNote} aria-label={t.addNote + ' · ' + thread.subject}
-            onClick={() => showNote(thread)}><StickyNote size={16}/></button>
-          <div className="thread-hover-actions">
+          <div className="mail-row-tools">
+          {!restoring && <button className="row-note" title={t.addNote} aria-label={t.addNote + ' · ' + thread.subject}
+            onClick={() => showNote(thread)}><StickyNote size={16}/></button>}
+          {moveButton(thread)}
+          </div>
+          {!restoring && <div className="thread-hover-actions">
             {thread.sender_id && onOpenSenderDossier && (
               <button
                 type="button"
@@ -1118,7 +1187,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             >
               <VolumeX size={14} />
             </button>
-          </div>
+          </div>}
         </div>
       </div>
     );
@@ -1330,6 +1399,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                   <span style={{ fontWeight: 700, fontSize: 13.5 }}>{th.primary_sender_name}</span>{' '}
                   <span style={{ fontSize: 13.5, color: 'var(--ink-2)' }}>— {th.subject}</span>
                 </div>
+                {moveButton(th)}
                 <button
                   type="button"
                   className="btn btn-xs btn-ghost"
@@ -1373,6 +1443,8 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
 
         {selectedIds.length > 0 && (
           <BulkActionBar
+            locale={locale} restore={restoring} label={restoring ? t.restore : t.delete} busy={movingTrash}
+            onMove={() => moveSelection(selectedIds.filter(id => indexMap.has(id)))}
             count={selectedIds.length}
             onClear={() => setSelectedIds([])}
             onMarkSeen={() => {
@@ -1418,6 +1490,10 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     sent: {
       title: t.sent,
       subtitle: locale === 'de' ? 'Nachrichten, die du verschickt hast.' : 'Messages you sent.',
+    },
+    trash: {
+      title: t.trash,
+      subtitle: de ? 'Beim Wiederherstellen kehren die Nachrichten in ihre ursprünglichen Ordner zurück.' : 'Restore messages to their original folders.',
     },
     ignored: {
       title: t.ignored,
@@ -1499,6 +1575,8 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
 
       {selectedIds.length > 0 && (
         <BulkActionBar
+            locale={locale} restore={restoring} label={restoring ? t.restore : t.delete} busy={movingTrash}
+            onMove={() => moveSelection(selectedIds.filter(id => indexMap.has(id)))}
           count={selectedIds.length}
           onClear={() => setSelectedIds([])}
           onMarkSeen={() => {
@@ -1533,27 +1611,37 @@ const BulkActionBar: React.FC<{
   onMarkSeen: () => void;
   onReplyLater: () => void;
   onSetAside: () => void;
+  locale: Locale;
+  label: string;
+  restore: boolean;
+  busy: boolean;
+  onMove: () => void;
   onMerge?: () => void;
-}> = ({ count, onClear, onMarkSeen, onReplyLater, onSetAside, onMerge }) => (
+}> = ({ count, onClear, onMarkSeen, onReplyLater, onSetAside, onMerge, onMove, label, restore, busy, locale }) => (
   <div id="bulk-action-bar" className="bulk-bar">
     <span style={{ fontSize: 13, fontWeight: 700, paddingLeft: 6 }} className="tabular-nums">
-      {count} ausgewählt
+      {count} {locale === 'de' ? 'ausgewählt' : 'selected'}
     </span>
+    <button type="button" className="btn-bulk" disabled={busy} onClick={onMove}>
+      {restore ? <Undo2 size={14}/> : <Trash2 size={14}/>} {label}
+    </button>
+    {!restore && <>
     <button type="button" className="btn-bulk" onClick={onMarkSeen}>
-      <Check size={13} /> Gesehen
+      <Check size={13} /> {locale === 'de' ? 'Gesehen' : 'Read'}
     </button>
     <button type="button" className="btn-bulk" onClick={onReplyLater}>
-      <Clock size={13} /> Später
+      <Clock size={13} /> {locale === 'de' ? 'Später' : 'Later'}
     </button>
     <button type="button" className="btn-bulk" onClick={onSetAside}>
-      <Layers size={13} /> Zurückstellen
+      <Layers size={13} /> {locale === 'de' ? 'Merken' : 'Keep'}
     </button>
     {onMerge && (
       <button type="button" className="btn-bulk" onClick={onMerge}>
-        <GitMerge size={13} /> Zusammenführen
+        <GitMerge size={13} /> {locale === 'de' ? 'Zusammenführen' : 'Merge'}
       </button>
     )}
-    <button type="button" className="btn-bulk" onClick={onClear} aria-label="Auswahl aufheben">
+    </>}
+    <button type="button" className="btn-bulk" onClick={onClear} aria-label={locale === 'de' ? 'Auswahl aufheben' : 'Clear selection'}>
       <X size={13} />
     </button>
   </div>

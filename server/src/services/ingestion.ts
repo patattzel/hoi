@@ -181,8 +181,8 @@ export async function ingestRawMimeEmail(
       account_id: string | null;
       imap_uid: number | null;
     }>(
-      `SELECT id, account_id, imap_uid FROM messages WHERE user_id = $1 AND rfc_message_id = $2 LIMIT 1`,
-      [userId, rfcMessageId]
+      `SELECT id, account_id, imap_uid FROM messages WHERE user_id = $1 AND rfc_message_id = $2 AND account_id IS NOT DISTINCT FROM $3 LIMIT 1`,
+      [userId, rfcMessageId, options.accountId ?? null]
     );
     if (existing.rows.length > 0) {
       const row = existing.rows[0];
@@ -335,8 +335,10 @@ export async function ingestEmail(
 
   if (refIds.length > 0) {
     const matchRes = await db.query<{ thread_id: string }>(
-      `SELECT thread_id FROM messages WHERE user_id = $1 AND rfc_message_id = ANY($2::text[]) LIMIT 1`,
-      [input.userId, refIds]
+      `SELECT thread_id FROM messages WHERE user_id = $1 AND rfc_message_id = ANY($2::text[])
+         AND account_id IS NOT DISTINCT FROM $3
+         AND thread_id IN (SELECT id FROM threads WHERE trashed_at IS NULL) LIMIT 1`,
+      [input.userId, refIds, accountId]
     );
     if (matchRes.rows.length > 0) {
       threadId = matchRes.rows[0].thread_id;
@@ -348,9 +350,9 @@ export async function ingestEmail(
     if (norm.length >= 3) {
       const subMatch = await db.query<{ id: string }>(
         `SELECT id FROM threads
-         WHERE user_id = $1 AND LOWER(original_subject) = LOWER($2)
+         WHERE user_id = $1 AND LOWER(original_subject) = LOWER($2) AND trashed_at IS NULL AND account_id IS NOT DISTINCT FROM $3
          ORDER BY last_message_at DESC LIMIT 1`,
-        [input.userId, norm]
+        [input.userId, norm, accountId]
       );
       if (subMatch.rows.length > 0) {
         threadId = subMatch.rows[0].id;

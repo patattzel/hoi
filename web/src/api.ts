@@ -169,8 +169,10 @@ export const api = {
       body: JSON.stringify({ emoji }),
     }),
 
-  deleteThread: (id: string) =>
-    request<{ ok: boolean }>(`/api/threads/${id}`, { method: 'DELETE' }),
+  moveTrash: (ids: string[], restore: boolean) =>
+    request<{ moved: string[]; failed: string[] }>('/api/threads/trash', {
+      method: 'POST', body: JSON.stringify({ ids, restore }),
+    }),
 
   snippets: () => request<{ snippets: SnippetItem[] }>('/api/snippets'),
 

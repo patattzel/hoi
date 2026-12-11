@@ -29,7 +29,7 @@ export class BubbleUpWorker {
            bubble_up_at = NULL,
            last_message_at = NOW(),
            updated_at = NOW()
-       WHERE bubble_up_at IS NOT NULL AND bubble_up_at <= NOW()
+       WHERE trashed_at IS NULL AND bubble_up_at IS NOT NULL AND bubble_up_at <= NOW()
        RETURNING id`
     );
     return res.rows.length;

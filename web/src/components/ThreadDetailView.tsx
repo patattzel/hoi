@@ -24,7 +24,7 @@ import {
   ShieldCheck,
   SmilePlus,
   StickyNote,
-  Trash2,
+  Trash2, Undo2,
   UserRound,
   VolumeX,
   X,
@@ -42,6 +42,8 @@ interface ThreadDetailViewProps {
   user: User;
   accounts?: MailAccount[];
   isDark: boolean;
+  onTrash: (ids: string[], restore: boolean) => void;
+  movingTrash: boolean;
   onBack: () => void;
   onHideSplitDetail?: () => void;
   onOpenSenderDossier?: (senderId: string) => void;
@@ -76,7 +78,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   user,
   accounts = [],
   isDark,
-  onBack,
+  onTrash, movingTrash, onBack,
   onHideSplitDetail,
   onOpenSenderDossier,
   onCreateSieveFilterFromSender,
@@ -168,6 +170,13 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey) {
         return;
       }
+      if (document.querySelector('.modal-backdrop,dialog[open]') || (e.target as HTMLElement)?.isContentEditable) return;
+      if (e.key === 'Delete' && !onHideSplitDetail && !thread.trashed_at && !e.altKey && !e.shiftKey && !e.repeat && !movingTrash) {
+        e.preventDefault();
+        onTrash([thread.id], false);
+        return;
+      }
+      if (thread.trashed_at) return;
       if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         replyTextareaRef.current?.focus();
@@ -204,6 +213,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
+    onTrash, movingTrash, onHideSplitDetail, thread.trashed_at,
     onOpenMerge,
     onOpenSenderDossier,
     thread.id,
@@ -370,6 +380,11 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
           <button id="btn-back" type="button" className="btn btn-sm" onClick={onBack}>
             <ArrowLeft size={14} /> {t.back}
           </button>
+          <button type="button" id="detail-trash" className="btn btn-sm trash-action"
+            disabled={movingTrash} title={thread.trashed_at ? t.restore : t.toTrash}
+            onClick={() => onTrash([thread.id], Boolean(thread.trashed_at))}>
+            {thread.trashed_at ? <><Undo2 size={15}/>{t.restore}</> : <><Trash2 size={15}/>{t.delete}</>}
+          </button>
           {onHideSplitDetail && (
             <button
               type="button"
@@ -382,7 +397,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
           )}
         </div>
 
-        <div className="thread-detail-actions">
+        {!thread.trashed_at && <div className="thread-detail-actions">
           <button
             id="btn-waiting-on"
             type="button"
@@ -620,7 +635,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </div>}
       </div>
 
       {/* Fizzy Golden Ticket Ribbon when elevated */}
@@ -1214,7 +1229,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
       })}
 
       {/* Rich Inline Reply Desk with Auto-Draft & Drag-Drop */}
-      <form
+      {!thread.trashed_at && <form
         className={`reply-box ${dragOver ? 'drag-over' : ''}`}
         onSubmit={triggerSendReply}
         onDragOver={(e) => {
@@ -1374,7 +1389,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
             </button>
           </div>
         </div>
-      </form>
+      </form>}
     </div>
   );
 };

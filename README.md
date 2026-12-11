@@ -45,6 +45,12 @@ HOI nutzt die offiziellen Cloudron-Addons **`oidc`** (SSO mit PKCE `S256` & `off
 - **Spy-Pixel-Blocker & Datenschutz-Image-Proxy** — Entfernt unsichtbare 1×1-Tracker beim Import und lädt legitime Bilder über einen HMAC-signierten Proxy.
 - **Globale Dateien-Ansicht & HOI World** — Alle Anhänge zentral durchsuchbar; Mails an `world@<deine-domain>` werden automatisch als Blog (`/world`) & RSS-2.0-Feed (`/world/feed.xml`) veröffentlicht.
 
+### Papierkorb
+
+Das Papierkorbsymbol verschiebt die ganze Unterhaltung mit allen Nachrichten. In der Liste kannst du mehrere Unterhaltungen auswählen, mit **Entf** verschieben oder auf dem Handy nach links wischen. **Rückgängig** ist zehn Sekunden verfügbar. Später findest du die Funktion unter **Menü → Papierkorb → Wiederherstellen**. Neue Antworten auf gelöschte Unterhaltungen erscheinen separat.
+
+Für IMAP braucht HOI einen vorhandenen Papierkorb, die Serverfunktion MOVE und eindeutig identifizierbare Nachrichten. Die ursprünglichen Ordner bleiben für die Wiederherstellung gespeichert. Der Hintergrundabgleich berücksichtigt bereits bekannte Nachrichten und prüft beim ersten Lauf die neuesten 200 Papierkorbeinträge. Wenn ein anderes Gerät nur eine Nachricht einer Unterhaltung verschiebt, bleibt die Unterhaltung sichtbar. Die Aufbewahrungsfrist des Mailservers gilt weiterhin. HOI leert den Papierkorb nicht selbst.
+
 ### HOI Calendar
 - **Horizontale Tages-Timeline** mit *Focus Gaps* und 1-Klick-Zeiterfassung.
 - **Ruhige Wochenansicht** mit *Day Labels*, Countdowns, *Circled* & *Maybe*-Terminen, *Sometime This Week* und 7-Tage-Habits-Matrix.

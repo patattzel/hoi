@@ -94,6 +94,9 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 <kbd>C</kbd>
               </div>
               <div className="shortcut-row">
+                <span>{t.toTrash}</span><kbd>{de ? 'Entf' : 'Del'}</kbd>
+              </div>
+              <div className="shortcut-row">
                 <span>{de ? 'Hoch / Runter' : 'Move up / down'}</span>
                 <span>
                   <kbd>K</kbd> / <kbd>J</kbd>

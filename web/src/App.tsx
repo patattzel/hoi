@@ -273,7 +273,7 @@ export const App: React.FC = () => {
       view === 'waiting_on' ||
       view === 'everything' ||
       view === 'sent' ||
-      view === 'ignored'
+      view === 'ignored' || view === 'trash'
     ) {
       const box = searchQuery.trim() ? 'everything' : view;
       const res = await api.threads(box, searchQuery.trim(), activeAccountId);
@@ -530,7 +530,7 @@ export const App: React.FC = () => {
     setActiveThreadId(threadId);
     const detail = await api.threadDetail(threadId);
     setActiveDetail(detail);
-    if (!detail.thread.is_seen && detail.thread.box !== 'pending') {
+    if (!detail.thread.trashed_at && !detail.thread.is_seen && detail.thread.box !== 'pending') {
       await api.patchThread(threadId, { is_seen: true });
       await refreshStacksAndSummary();
     }
@@ -540,7 +540,7 @@ export const App: React.FC = () => {
     setSplitThreadId(threadId);
     const detail = await api.threadDetail(threadId);
     setSplitDetail(detail);
-    if (!detail.thread.is_seen && detail.thread.box !== 'pending') {
+    if (!detail.thread.trashed_at && !detail.thread.is_seen && detail.thread.box !== 'pending') {
       await api.patchThread(threadId, { is_seen: true });
       await refreshCurrentView();
     }
@@ -566,6 +566,45 @@ export const App: React.FC = () => {
       durationMs: 4500,
     });
     await refreshCurrentView();
+  };
+
+  const moving = useRef(false);
+  const [movingTrash, setMovingTrash] = useState(false);
+  const activeRef = useRef(activeThreadId);
+  activeRef.current = activeThreadId;
+
+  const moveTrash = async (ids: string[], restore: boolean, undo = false) => {
+    if (!ids.length || moving.current || !user) return;
+    moving.current = true;
+    setMovingTrash(true);
+    const de = user.locale === 'de';
+    const t = strings[user.locale];
+    showToast(de ? 'Verschiebe…' : 'Moving…', { durationMs: 60000 });
+    try {
+      const { moved, failed } = await api.moveTrash(ids, restore);
+      if (activeRef.current && moved.includes(activeRef.current)) {
+        setActiveThreadId(null);
+        setActiveDetail(null);
+        setInitialFocusReply(false);
+      }
+      if (moved.length) setThreads(prev => prev.filter(th => !moved.includes(th.id)));
+      const count = moved.length;
+      const success = de
+        ? `${count} ${count === 1 ? 'Unterhaltung' : 'Unterhaltungen'} ${restore ? 'wiederhergestellt' : 'im Papierkorb'}`
+        : `${count} ${count === 1 ? 'conversation' : 'conversations'} ${restore ? 'restored' : 'moved to trash'}`;
+      const error = de ? `${failed.length} nicht verschoben. Postfach prüfen.` : `${failed.length} failed. Check mailbox.`;
+      showToast([count && success, failed.length && error].filter(Boolean).join(' · '), {
+        durationMs: 10000,
+        actionLabel: count && !undo ? t.undo : undefined,
+        onAction: () => void moveTrash(moved, !restore, true),
+      });
+    } catch {
+      showToast(de ? 'Verschieben nicht bestätigt. Bitte Postfach prüfen.' : 'Move not confirmed. Check mailbox.');
+    } finally {
+      moving.current = false;
+      setMovingTrash(false);
+      void refreshCurrentViewRef.current().catch(() => {});
+    }
   };
 
   const handleQuickPatch = async (
@@ -1045,6 +1084,7 @@ export const App: React.FC = () => {
 
         {activeThreadId && activeDetail ? (
           <ThreadDetailView
+            onTrash={moveTrash} movingTrash={movingTrash}
             detail={activeDetail}
             user={user}
             accounts={accounts}
@@ -1118,6 +1158,7 @@ export const App: React.FC = () => {
         ) : (() => {
           const listEl = (
             <ThreadListView
+              onTrash={moveTrash} movingTrash={movingTrash}
               key={JSON.stringify([activeAccountId, view, searchQuery])}
               onRefresh={refreshCurrentView}
               view={view}
@@ -1172,6 +1213,7 @@ export const App: React.FC = () => {
               <div className="split-detail-pane">
                 {splitDetail ? (
                   <ThreadDetailView
+                    onTrash={moveTrash} movingTrash={movingTrash}
                     detail={splitDetail}
                     user={user}
                     accounts={accounts}

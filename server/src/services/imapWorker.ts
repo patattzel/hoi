@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { ingestRawMimeEmail } from './ingestion.js';
 import { decryptSecret } from './crypto.js';
 import { exchangeOidcToken } from './cloudronBridge.js';
+import { moveConversations, TrashSync } from './trash.js';
 import { emitUserEvent } from './realtimeHub.js';
 
 export type FolderSpecialUse =
@@ -80,6 +81,7 @@ export class ImapSyncWorker {
   private timer: NodeJS.Timeout | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private syncing = false;
+  private readonly trashSync = new TrashSync();
   private stopped = false;
   private userSyncInFlight = new Map<string, Promise<{ synced: number; errors: string[] }>>();
   private idleWatchers = new Map<
@@ -388,6 +390,11 @@ export class ImapSyncWorker {
           `UPDATE mail_accounts SET last_uid = $1, last_synced_at = NOW(), last_error = NULL WHERE id = $2`,
           [maxUid, acc.id]
         );
+        // An inaccessible Trash folder must not prevent inbox delivery.
+        const changed = await this.trashMailbox(client)
+          .then(box => this.trashSync.reconcile(this.db, acc.userId, acc.id, box))
+          .catch(() => false);
+        if (changed) emitUserEvent(acc.userId, { type: 'summary_updated' });
       }
     } finally {
       await client.logout().catch(() => {});
@@ -536,6 +543,31 @@ export class ImapSyncWorker {
     }
   }
 
+  private async trashMailbox(client: ImapFlow) {
+    const folders = await client.list();
+    const trash = folders.find(f => f.specialUse?.toLowerCase() === '\\trash')
+      || folders.find(f => classifyFolderSpecialUse(f) === 'trash');
+    if (!trash) throw new Error('No trash folder');
+    const sent = folders.find(f => classifyFolderSpecialUse(f) === 'sent')?.path || 'Sent';
+    return { client, trash: trash.path, sent };
+  }
+
+  async moveTrash(userId: string, ids: string[], restore: boolean) {
+    const result = await moveConversations(this.db, userId, ids, restore, async id => {
+      const [account] = await this.loadAccounts(userId, id);
+      if (!account) throw new Error('Mailbox unavailable');
+      const client = await this.connectClient(account);
+      try {
+        return await this.trashMailbox(client);
+      } catch (error) {
+        await client.logout().catch(() => {});
+        throw error;
+      }
+    });
+    if (result.moved.length) emitUserEvent(userId, { type: 'summary_updated' });
+    return result;
+  }
+
   async appendSentMessage(accountId: string, userId: string, rawMime: Buffer): Promise<void> {
     const accounts = await this.loadAccounts(userId, accountId);
     if (accounts.length === 0) return;
@@ -566,7 +598,7 @@ export class ImapSyncWorker {
     }>(
       `SELECT account_id, imap_folder, imap_uid
        FROM messages
-       WHERE user_id = $1 AND thread_id = $2 AND account_id IS NOT NULL AND imap_uid IS NOT NULL`,
+       WHERE user_id = $1 AND thread_id = $2 AND account_id IS NOT NULL AND imap_uid IS NOT NULL AND trash_origin IS NULL`,
       [userId, threadId]
     );
 
@@ -629,7 +661,7 @@ export class ImapSyncWorker {
       `SELECT id, account_id, imap_folder, imap_uid
        FROM messages
        WHERE user_id = $1 AND LOWER(from_email) = LOWER($2)
-         AND account_id IS NOT NULL AND imap_uid IS NOT NULL`,
+         AND account_id IS NOT NULL AND imap_uid IS NOT NULL AND trash_origin IS NULL`,
       [userId, senderEmail]
     );
 
@@ -664,12 +696,14 @@ export class ImapSyncWorker {
           if (folder === destPath) continue;
           const lock = await client.getMailboxLock(folder);
           try {
-            await client.messageMove(uids.join(','), destPath, { uid: true });
-            await this.db.query(
-              `UPDATE messages SET imap_folder = $1
-               WHERE user_id = $2 AND account_id = $3 AND imap_uid = ANY($4::int[])`,
-              [destPath, userId, accountId, uids]
-            );
+            const result = await client.messageMove(uids.join(','), destPath, { uid: true });
+            if (result) for (const [oldUid, newUid] of result.uidMap || []) {
+              await this.db.query(
+                `UPDATE messages SET imap_folder = $1, imap_uid = $2
+                 WHERE user_id = $3 AND account_id = $4 AND imap_folder = $5 AND imap_uid = $6 AND trash_origin IS NULL`,
+                [destPath, newUid, userId, accountId, folder, oldUid]
+              );
+            }
           } finally {
             lock.release();
           }

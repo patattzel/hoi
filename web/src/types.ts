@@ -15,6 +15,7 @@ export type ViewMode =
   | 'everything'
   | 'sent'
   | 'ignored'
+  | 'trash'
   | 'files'
   | 'clips'
   | 'world'
@@ -118,6 +119,7 @@ export interface ThreadSummary {
   is_reply_later: boolean;
   is_set_aside: boolean;
   is_ignored: boolean;
+  trashed_at?: string | null;
   is_golden?: boolean;
   is_waiting_on?: boolean;
   waiting_since?: string | null;

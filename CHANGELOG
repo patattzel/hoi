@@ -1,3 +1,8 @@
+[1.3.0]
+* Unterhaltungen aus Liste und Detailansicht in den Papierkorb verschieben, auch per Mehrfachauswahl, Entf oder Wischgeste nach links.
+* Zehn Sekunden lang rückgängig machen oder später im Papierkorb wiederherstellen. Notizen und Schritte bleiben erhalten.
+* IMAP synchronisiert den Papierkorb und ordnet wiederhergestellte Nachrichten ihren ursprünglichen Ordnern zu. Erfordert IMAP MOVE und einen vorhandenen Papierkorb.
+
 [1.2.0]
 * Die Postrunde führt einzeln durch neue Nachrichten. Entscheidungen lassen sich rückgängig machen.
 * Private Notizen sind im Posteingang sichtbar und durchsuchbar. Kurze Notizen lassen sich als Aufgaben übernehmen.

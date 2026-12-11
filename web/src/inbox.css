@@ -221,3 +221,46 @@ body:has(.mail-round[open]) { overflow:hidden }
  .post-header::after { display:none }
  .post-header::before { width:72px; height:55px }
 }
+
+/* Keep recovery beside the timestamp and clear of the hover controls. */
+.mail-row-tools { display:flex; align-items:center; gap:2px }
+.thread-row .thread-hover-actions { right:76px }
+.trash-action:hover:not(:disabled) { color:var(--clay); background:var(--clay-bg) }
+.trash-action:disabled { opacity:.45; cursor:wait }
+.thread-row { touch-action:pan-y pinch-zoom }
+.thread-row[data-swipe]::after {
+  content:attr(data-swipe);
+  position:absolute;
+  inset:0 0 0 auto;
+  display:grid;
+  align-items:center;
+  padding:0 18px;
+  color:var(--clay);
+  background:var(--clay-bg);
+  border-left:2px solid var(--clay);
+  font-weight:650;
+  z-index:2;
+}
+.thread-row .row-checkbox:focus-visible { opacity:1 }
+.thread-row:focus-within .unseen-dot { opacity:0 }
+.thread-row:focus-within .row-checkbox { opacity:1 }
+.bulk-bar { width:max-content; max-width:calc(100vw - 20px); flex-wrap:wrap; justify-content:center; border-radius:14px }
+.toast { width:max-content; max-width:calc(100vw - 20px); border-radius:12px }
+.toast-action { flex:none; min-height:32px }
+@media (max-width:780px), (pointer:coarse) {
+  .thread-row:not(.selected) .row-check-wrap { display:flex; width:18px; margin-top:4px }
+  .thread-row .row-checkbox { opacity:.8 }
+  .thread-row .unseen-dot, .inbox .thread-row .unseen-dot { top:39px; left:14px }
+  .thread-row:focus-within:not(.selected) .unseen-dot { opacity:1 }
+  .thread-row .thread-hover-actions { display:none !important }
+  .mail-row-tools .row-note { min-width:36px; min-height:40px; width:auto; padding:5px }
+  .bulk-bar { gap:4px; padding:8px }
+  .bulk-bar .btn-bulk { height:36px }
+  .thread-detail-toolbar { flex-wrap:wrap; gap:8px }
+}
+body:has(.bulk-bar) .toast { bottom:auto; top:110px }
+@media (max-width:780px) {
+  .thread-row .row-check-wrap { min-height:32px; min-width:22px; align-items:flex-start }
+  .thread-row .row-checkbox { height:19px; width:19px }
+  .thread-row .unseen-dot, .inbox .thread-row .unseen-dot { left:17px; top:42px }
+}
