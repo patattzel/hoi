@@ -58,10 +58,24 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 </span>
               </div>
               <div className="shortcut-row">
+                <span>{de ? 'Warten auf Antwort' : 'Awaiting Reply'}</span>
+                <span>
+                  <kbd>8</kbd> / <kbd>G</kbd> <kbd>W</kbd>
+                </span>
+              </div>
+              <div className="shortcut-row">
                 <span>The Screener</span>
                 <span>
                   <kbd>G</kbd> <kbd>S</kbd>
                 </span>
+              </div>
+              <div className="shortcut-row">
+                <span>{de ? 'Omarchy Which-Key HUD' : 'Which-Key chord HUD'}</span>
+                <kbd>G</kbd>
+              </div>
+              <div className="shortcut-row">
+                <span>{de ? 'Split / Reading Desk' : 'Split / Reading Desk'}</span>
+                <kbd>V</kbd>
               </div>
               <div className="shortcut-row">
                 <span>{de ? 'Suche & Schnellzugriff' : 'Search & Jump'}</span>
@@ -72,7 +86,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
             </div>
 
             <div className="shortcut-group">
-              <h3>{de ? 'Liste, Thread & Kalender' : 'List, Thread & Calendar'}</h3>
+              <h3>{de ? 'Liste, Thread & Screener' : 'List, Thread & Screener'}</h3>
               <div className="shortcut-row">
                 <span>{de ? 'Neue E-Mail' : 'Write email'}</span>
                 <kbd>C</kbd>
@@ -84,31 +98,37 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 </span>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Thread öffnen' : 'Open thread'}</span>
-                <kbd>Enter</kbd>
-              </div>
-              <div className="shortcut-row">
-                <span>{de ? 'Auswählen (Mehrfach)' : 'Select thread'}</span>
-                <kbd>X</kbd>
-              </div>
-              <div className="shortcut-row">
-                <span>{de ? 'Gesehen / Neu' : 'Toggle seen'}</span>
-                <kbd>E</kbd>
-              </div>
-              <div className="shortcut-row">
-                <span>{de ? 'Später antworten / Zurückstellen' : 'Reply Later / Set Aside'}</span>
+                <span>{de ? 'Thread öffnen / Auswählen' : 'Open / Select'}</span>
                 <span>
-                  <kbd>L</kbd> / <kbd>S</kbd>
+                  <kbd>Enter</kbd> / <kbd>X</kbd>
                 </span>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Goldenes Ticket' : 'Golden Ticket'}</span>
-                <kbd>T</kbd>
+                <span>{de ? 'Gesehen / Golden Ticket' : 'Toggle seen / Golden'}</span>
+                <span>
+                  <kbd>E</kbd> / <kbd>T</kbd>
+                </span>
+              </div>
+              <div className="shortcut-row">
+                <span>{de ? 'Später / Zurückstellen / Warten' : 'Later / Aside / Waiting'}</span>
+                <span>
+                  <kbd>L</kbd> / <kbd>S</kbd> / <kbd>W</kbd>
+                </span>
+              </div>
+              <div className="shortcut-row">
+                <span>{de ? 'Absender-Dossier' : 'Sender dossier'}</span>
+                <kbd>I</kbd>
               </div>
               <div className="shortcut-row">
                 <span>{de ? 'Antworten / Notiz (im Thread)' : 'Reply / Note (in thread)'}</span>
                 <span>
                   <kbd>R</kbd> / <kbd>N</kbd>
+                </span>
+              </div>
+              <div className="shortcut-row">
+                <span>{de ? 'Screener: Imbox / Feed / Paper / Block' : 'Screener decision'}</span>
+                <span>
+                  <kbd>1</kbd>–<kbd>4</kbd>
                 </span>
               </div>
               <div className="shortcut-row">

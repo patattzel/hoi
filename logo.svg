@@ -1,15 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
-  <rect width="256" height="256" rx="60" fill="#2557D6" />
-  <rect x="20" y="20" width="216" height="216" rx="44" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="4" />
-  <text
-    x="128"
-    y="158"
-    text-anchor="middle"
-    fill="#FAF8F5"
-    font-family="Plus Jakarta Sans, system-ui, -apple-system, sans-serif"
-    font-weight="800"
-    font-size="96"
-    letter-spacing="-4"
-  >HOI</text>
-  <circle cx="202" cy="58" r="16" fill="#F59E0B" />
+  <defs>
+    <linearGradient id="hoi-bg" x1="32" y1="16" x2="224" y2="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2D63F0" />
+      <stop offset="100%" stop-color="#163AA8" />
+    </linearGradient>
+    <linearGradient id="hoi-card" x1="128" y1="48" x2="128" y2="168" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F3EFE6" />
+    </linearGradient>
+    <radialGradient id="hoi-seal" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#D96B12" />
+    </radialGradient>
+  </defs>
+
+  <rect width="256" height="256" rx="64" fill="url(#hoi-bg)" />
+  <rect x="6" y="6" width="244" height="244" rx="58" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="4.5" />
+
+  <rect x="52" y="92" width="152" height="104" rx="22" fill="#0F297A" fill-opacity="0.45" />
+
+  <rect x="66" y="58" width="124" height="108" rx="16" fill="url(#hoi-card)" />
+  <rect x="86" y="80" width="56" height="9.6" rx="4.8" fill="#1D4ED8" fill-opacity="0.72" />
+  <rect x="86" y="100" width="80" height="8" rx="4" fill="#857F75" fill-opacity="0.45" />
+  <rect x="86" y="116.8" width="60" height="8" rx="4" fill="#857F75" fill-opacity="0.32" />
+
+  <path
+    d="M52 114C52 110.4 56 108 59.2 110L120.8 151.2C125.2 154 130.8 154 135.2 151.2L196.8 110C200 108 204 110.4 204 114V174C204 186 194 196 182 196H74C62 196 52 186 52 174V114Z"
+    fill="#FCFBF8"
+  />
+  <path
+    d="M56.8 190.4L109.6 144.8M199.2 190.4L146.4 144.8"
+    stroke="#163AA8"
+    stroke-opacity="0.16"
+    stroke-width="6"
+    stroke-linecap="round"
+  />
+
+  <circle cx="194" cy="70" r="28.8" fill="#163AA8" fill-opacity="0.28" />
+  <circle cx="192" cy="66" r="27.2" fill="url(#hoi-seal)" stroke="#FCFBF8" stroke-width="7.2" />
 </svg>

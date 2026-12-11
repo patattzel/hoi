@@ -23,6 +23,11 @@ export interface IncomingAttachment {
 
 export interface IncomingEmailInput {
   userId: string;
+  accountId?: string | null;
+  mailboxEmail?: string | null;
+  deliveredTo?: string | null;
+  imapUid?: number | null;
+  imapFolder?: string | null;
   rfcMessageId?: string;
   inReplyTo?: string;
   references?: string;
@@ -37,6 +42,52 @@ export interface IncomingEmailInput {
   attachments?: IncomingAttachment[];
   forceBox?: SenderStatus | 'sent';
   forceSeen?: boolean;
+  unsubscribeUrl?: string | null;
+  unsubscribeMailto?: string | null;
+}
+
+function parseListUnsubscribeHeader(rawHeader: unknown): {
+  unsubscribeUrl: string | null;
+  unsubscribeMailto: string | null;
+} {
+  let text = '';
+  if (typeof rawHeader === 'string') {
+    text = rawHeader;
+  } else if (Array.isArray(rawHeader)) {
+    text = rawHeader.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(', ');
+  } else if (rawHeader && typeof rawHeader === 'object') {
+    const obj = rawHeader as { text?: unknown; value?: unknown };
+    if (typeof obj.text === 'string') {
+      text = obj.text;
+    } else {
+      text = JSON.stringify(rawHeader);
+    }
+  }
+
+  let unsubscribeUrl: string | null = null;
+  let unsubscribeMailto: string | null = null;
+
+  const urlMatch = text.match(/<(https?:\/\/[^>\s]+)>/i) || text.match(/(https?:\/\/[^\s,<>"]+)/i);
+  if (urlMatch?.[1]) unsubscribeUrl = urlMatch[1].trim();
+
+  const mailtoMatch = text.match(/<(mailto:[^>\s]+)>/i) || text.match(/(mailto:[^\s,<>"]+)/i);
+  if (mailtoMatch?.[1]) unsubscribeMailto = mailtoMatch[1].trim();
+
+  return { unsubscribeUrl, unsubscribeMailto };
+}
+
+function extractHeaderEmail(raw: unknown): string | null {
+  if (!raw) return null;
+  const text =
+    typeof raw === 'string'
+      ? raw
+      : Array.isArray(raw)
+      ? raw.map(String).join(', ')
+      : typeof raw === 'object' && 'text' in (raw as object)
+      ? String((raw as { text?: unknown }).text || '')
+      : '';
+  const match = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  return match ? match[0].toLowerCase() : null;
 }
 
 const AVATAR_PALETTE = [
@@ -98,7 +149,14 @@ function extractAddresses(addrObj?: AddressObject | AddressObject[]): EmailAddre
 export async function ingestRawMimeEmail(
   db: DbClient,
   userId: string,
-  raw: Buffer | string
+  raw: Buffer | string,
+  options: {
+    accountId?: string | null;
+    mailboxEmail?: string | null;
+    imapUid?: number | null;
+    imapFolder?: string | null;
+    forceSeen?: boolean;
+  } = {}
 ): Promise<{ threadId: string; messageId: string; worldPostId?: string } | null> {
   const parsed = await simpleParser(raw);
 
@@ -110,13 +168,43 @@ export async function ingestRawMimeEmail(
   const to = extractAddresses(parsed.to);
   const cc = extractAddresses(parsed.cc);
 
+  const deliveredTo =
+    extractHeaderEmail(parsed.headers?.get('delivered-to')) ||
+    extractHeaderEmail(parsed.headers?.get('x-original-to')) ||
+    extractHeaderEmail(parsed.headers?.get('envelope-to')) ||
+    (options.mailboxEmail ? options.mailboxEmail.trim().toLowerCase() : null);
+
   const rfcMessageId = parsed.messageId ? parsed.messageId.trim() : undefined;
   if (rfcMessageId) {
-    const existing = await db.query<{ id: string }>(
-      `SELECT id FROM messages WHERE user_id = $1 AND rfc_message_id = $2 LIMIT 1`,
+    const existing = await db.query<{
+      id: string;
+      account_id: string | null;
+      imap_uid: number | null;
+    }>(
+      `SELECT id, account_id, imap_uid FROM messages WHERE user_id = $1 AND rfc_message_id = $2 LIMIT 1`,
       [userId, rfcMessageId]
     );
     if (existing.rows.length > 0) {
+      const row = existing.rows[0];
+      if ((!row.account_id && options.accountId) || (!row.imap_uid && options.imapUid)) {
+        await db.query(
+          `UPDATE messages
+           SET account_id = COALESCE(account_id, $1),
+               mailbox_email = CASE WHEN mailbox_email = '' THEN $2 ELSE mailbox_email END,
+               delivered_to = CASE WHEN delivered_to = '' THEN $3 ELSE delivered_to END,
+               imap_uid = COALESCE(imap_uid, $4),
+               imap_folder = CASE WHEN $5 != '' THEN $5 ELSE imap_folder END
+           WHERE id = $6`,
+          [
+            options.accountId || null,
+            (options.mailboxEmail || '').trim().toLowerCase(),
+            deliveredTo || '',
+            options.imapUid ?? null,
+            options.imapFolder || '',
+            row.id,
+          ]
+        );
+      }
       return null; // Already ingested (deduplicated)
     }
   }
@@ -124,6 +212,12 @@ export async function ingestRawMimeEmail(
   const references = Array.isArray(parsed.references)
     ? parsed.references.join(' ')
     : parsed.references || undefined;
+
+  const rawListUnsub =
+    parsed.headers?.get('list-unsubscribe') ||
+    parsed.headerLines?.find((h) => h.key?.toLowerCase() === 'list-unsubscribe')?.line ||
+    (parsed.headers?.get('list') as { unsubscribe?: unknown } | undefined)?.unsubscribe;
+  const listUnsub = parseListUnsubscribeHeader(rawListUnsub);
 
   const attachments: IncomingAttachment[] = (parsed.attachments || []).map((att) => ({
     filename: att.filename || 'attachment.bin',
@@ -135,6 +229,11 @@ export async function ingestRawMimeEmail(
 
   return ingestEmail(db, {
     userId,
+    accountId: options.accountId || null,
+    mailboxEmail: options.mailboxEmail || null,
+    deliveredTo,
+    imapUid: options.imapUid ?? null,
+    imapFolder: options.imapFolder || 'INBOX',
     rfcMessageId,
     inReplyTo: parsed.inReplyTo || undefined,
     references,
@@ -147,6 +246,9 @@ export async function ingestRawMimeEmail(
     receivedAt: parsed.date || new Date(),
     direction: 'inbound',
     attachments,
+    forceSeen: options.forceSeen,
+    unsubscribeUrl: listUnsub.unsubscribeUrl,
+    unsubscribeMailto: listUnsub.unsubscribeMailto,
   });
 }
 
@@ -160,6 +262,11 @@ export async function ingestEmail(
   const receivedAt = input.receivedAt || new Date();
   const direction = input.direction || 'inbound';
   const subject = (input.subject || '(Ohne Betreff)').trim();
+  const accountId = input.accountId || null;
+  const mailboxEmail = (input.mailboxEmail || '').trim().toLowerCase();
+  const deliveredTo = (input.deliveredTo || mailboxEmail || '').trim().toLowerCase();
+  const imapUid = input.imapUid ?? null;
+  const imapFolder = (input.imapFolder || 'INBOX').trim() || 'INBOX';
 
   // Check user's spy pixel blocking setting
   const userRes = await db.query<{ spy_pixel_blocking: boolean; email: string }>(
@@ -265,6 +372,7 @@ export async function ingestEmail(
     threadIsIgnored = existingThread.rows[0]?.is_ignored ?? false;
 
     const shouldMarkUnseen = direction === 'inbound' && !threadIsIgnored && !input.forceSeen;
+    const isInbound = direction === 'inbound';
     await db.query(
       `UPDATE threads SET
          snippet = $1,
@@ -274,6 +382,10 @@ export async function ingestEmail(
          spy_pixels_blocked_total = spy_pixels_blocked_total + $4,
          is_seen = CASE WHEN $5 THEN FALSE ELSE is_seen END,
          box = CASE WHEN box = 'sent' AND $6 != 'sent' THEN $6 ELSE box END,
+         is_waiting_on = CASE WHEN $8 THEN FALSE ELSE is_waiting_on END,
+         waiting_since = CASE WHEN $8 THEN NULL ELSE waiting_since END,
+         account_id = COALESCE(account_id, $9),
+         mailbox_email = CASE WHEN mailbox_email = '' THEN $10 ELSE mailbox_email END,
          updated_at = NOW()
        WHERE id = $7`,
       [
@@ -284,6 +396,9 @@ export async function ingestEmail(
         shouldMarkUnseen,
         targetBox,
         threadId,
+        isInbound,
+        accountId,
+        mailboxEmail,
       ]
     );
   } else {
@@ -291,13 +406,15 @@ export async function ingestEmail(
     const cleanOrig = normalizeSubject(subject) || subject;
     await db.query(
       `INSERT INTO threads (
-         id, user_id, subject, original_subject, snippet, box, is_seen,
+         id, user_id, account_id, mailbox_email, subject, original_subject, snippet, box, is_seen,
          last_message_at, message_count, has_attachments, spy_pixels_blocked_total,
          primary_sender_email, primary_sender_name
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12)`,
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12, $13, $14)`,
       [
         threadId,
         input.userId,
+        accountId,
+        mailboxEmail,
         subject,
         cleanOrig,
         sanitized.textSnippet,
@@ -314,24 +431,33 @@ export async function ingestEmail(
 
   const messageId = uuidv4();
   const rfcId = input.rfcMessageId || `<${messageId}@${config.cloudron.smtp.domain}>`;
+  const finalUnsubUrl = input.unsubscribeUrl || sanitized.unsubscribeUrl || null;
+  const finalUnsubMailto = input.unsubscribeMailto || sanitized.unsubscribeMailto || null;
 
   await db.query(
     `INSERT INTO messages (
-       id, user_id, thread_id, sender_id, rfc_message_id, in_reply_to, references_header,
+       id, user_id, thread_id, sender_id, account_id, mailbox_email, delivered_to,
+       imap_uid, imap_folder, rfc_message_id, in_reply_to, references_header,
        from_email, from_name, to_addresses, cc_addresses, subject,
        html_raw, html_sanitized, text_body, snippet, direction,
-       spy_pixels_blocked, has_remote_images, received_at
+       spy_pixels_blocked, has_remote_images, unsubscribe_url, unsubscribe_mailto, received_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6, $7,
-       $8, $9, $10::jsonb, $11::jsonb, $12,
-       $13, $14, $15, $16, $17,
-       $18::jsonb, $19, $20
+       $8, $9, $10, $11, $12,
+       $13, $14, $15::jsonb, $16::jsonb, $17,
+       $18, $19, $20, $21, $22,
+       $23::jsonb, $24, $25, $26, $27
      )`,
     [
       messageId,
       input.userId,
       threadId,
       senderId,
+      accountId,
+      mailboxEmail,
+      deliveredTo,
+      imapUid,
+      imapFolder,
       rfcId,
       input.inReplyTo || null,
       input.references || null,
@@ -347,6 +473,8 @@ export async function ingestEmail(
       direction,
       JSON.stringify(sanitized.spyPixelsBlocked),
       sanitized.hasRemoteImages,
+      finalUnsubUrl,
+      finalUnsubMailto,
       receivedAt.toISOString(),
     ]
   );

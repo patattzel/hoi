@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Layers, StickyNote, UserRound } from 'lucide-react';
 import type { SenderItem, SenderStatus } from '../types';
 import { api } from '../api';
 import { getMonogramPalette, Locale, strings } from '../i18n';
@@ -8,6 +9,7 @@ interface SendersViewProps {
   isDark: boolean;
   onChanged: () => void;
   onToast: (msg: string) => void;
+  onOpenDossier?: (senderId: string) => void;
 }
 
 export const SendersView: React.FC<SendersViewProps> = ({
@@ -15,8 +17,10 @@ export const SendersView: React.FC<SendersViewProps> = ({
   isDark,
   onChanged,
   onToast,
+  onOpenDossier,
 }) => {
   const t = strings[locale];
+  const de = locale === 'de';
   const [filter, setFilter] = useState<string>('all');
   const [senders, setSenders] = useState<SenderItem[]>([]);
 
@@ -30,7 +34,7 @@ export const SendersView: React.FC<SendersViewProps> = ({
 
   const handleStatusChange = async (senderId: string, status: SenderStatus) => {
     await api.updateSender(senderId, { status });
-    onToast(`Absender-Regel aktualisiert → ${status}`);
+    onToast(de ? `Absender-Regel aktualisiert → ${status}` : `Sender rule updated → ${status}`);
     load();
     onChanged();
   };
@@ -41,18 +45,20 @@ export const SendersView: React.FC<SendersViewProps> = ({
         <div className="page-title-wrap">
           <h1>{t.senders}</h1>
           <p className="page-subtitle">
-            Alle bisher gescreenten Absender – ändere jederzeit, wo neue Mails landen.
+            {de
+              ? 'Alle bisher gescreenten Absender – öffne ein Dossier oder ändere jederzeit, wo neue Mails landen.'
+              : 'All screened senders — open a dossier or update routing anytime.'}
           </p>
         </div>
       </div>
 
       <div className="hoi-nav-tabs" style={{ marginBottom: 18 }}>
         {[
-          { k: 'all', l: 'Alle' },
+          { k: 'all', l: de ? 'Alle' : 'All' },
           { k: 'imbox', l: 'Imbox' },
           { k: 'feed', l: 'The Feed' },
           { k: 'paper_trail', l: 'Paper Trail' },
-          { k: 'blocked', l: 'Blockiert' },
+          { k: 'blocked', l: de ? 'Blockiert' : 'Blocked' },
           { k: 'pending', l: 'Screener' },
         ].map((tab) => (
           <button
@@ -70,7 +76,12 @@ export const SendersView: React.FC<SendersViewProps> = ({
         {senders.map((s) => {
           const stamp = getMonogramPalette(s.email, isDark);
           return (
-            <div key={s.id} className="paper-row" style={{ cursor: 'default' }}>
+            <div
+              key={s.id}
+              className="paper-row"
+              style={{ cursor: onOpenDossier ? 'pointer' : 'default' }}
+              onClick={() => onOpenDossier?.(s.id)}
+            >
               <div className="paper-left">
                 <div
                   className="avatar avatar-sm"
@@ -83,25 +94,51 @@ export const SendersView: React.FC<SendersViewProps> = ({
                   {(s.name || s.email).slice(0, 2).toUpperCase()}
                 </div>
                 <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>{s.name || s.email}</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600, fontSize: 14 }}>{s.name || s.email}</span>
+                    {s.is_bundled && (
+                      <span className="status-micro-pill set-aside">
+                        <Layers size={10} /> {de ? 'Gebündelt' : 'Bundled'}
+                      </span>
+                    )}
+                    {s.notes?.trim() && (
+                      <span className="status-micro-pill bubbled" title={s.notes}>
+                        <StickyNote size={10} /> {de ? 'Notiz' : 'Note'}
+                      </span>
+                    )}
+                  </div>
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-3)' }}>
                     {s.email} · <span className="tabular-nums">{s.message_count}</span> Mails
                   </div>
                 </div>
               </div>
 
-              <select
-                value={s.status}
-                onChange={(e) => handleStatusChange(s.id, e.target.value as SenderStatus)}
-                className="sender-route-select"
-                style={{ height: 32, padding: '0 10px' }}
+              <div
+                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                onClick={(e) => e.stopPropagation()}
               >
-                <option value="imbox">Imbox</option>
-                <option value="feed">The Feed</option>
-                <option value="paper_trail">Paper Trail</option>
-                <option value="blocked">Blockiert</option>
-                <option value="pending">Screener</option>
-              </select>
+                {onOpenDossier && (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => onOpenDossier(s.id)}
+                  >
+                    <UserRound size={12} /> {t.senderDossier}
+                  </button>
+                )}
+                <select
+                  value={s.status}
+                  onChange={(e) => handleStatusChange(s.id, e.target.value as SenderStatus)}
+                  className="sender-route-select"
+                  style={{ height: 32, padding: '0 10px' }}
+                >
+                  <option value="imbox">Imbox</option>
+                  <option value="feed">The Feed</option>
+                  <option value="paper_trail">Paper Trail</option>
+                  <option value="blocked">{de ? 'Blockiert' : 'Blocked'}</option>
+                  <option value="pending">Screener</option>
+                </select>
+              </div>
             </div>
           );
         })}

@@ -23,16 +23,13 @@ Dieses Repository baut per **GitHub Actions** automatisch Multi-Arch-Docker-Imag
 
 ---
 
-## Cloudron OIDC & Zugeteilte Postfächer
+## Cloudron OIDC & Passwortlose Multi-Postfächer
 
-HOI nutzt die offiziellen Cloudron-Addons **`oidc`** (SSO mit PKCE `S256`) und **`email`** (Multi-User-Webmail-Addon):
+HOI nutzt die offiziellen Cloudron-Addons **`oidc`** (SSO mit PKCE `S256` & `offline_access`), **`scim`** und **`email`** (inkl. App Bridge):
 
 - **Single Sign-On über Cloudron OIDC**: Jeder Cloudron-Benutzer meldet sich mit einem Klick über dein Cloudron-Konto (inkl. 2FA) an.
-- **Zugriff auf alle zugeteilten Postfächer**: Nach der Anmeldung verbindet jeder Benutzer in **Einstellungen → Cloudron-Postfächer verbinden** sein primäres Postfach sowie alle weiteren persönlichen oder Gruppen-Postfächer, die ihm in Cloudron zugeteilt sind (über `CLOUDRON_EMAIL_IMAP_SERVER` / `CLOUDRON_EMAIL_SMTP_SERVER`).
-  - Cloudron prüft beim Verbinden direkt am internen Mailserver, ob der Benutzer wirklich Zugriff auf das jeweilige Postfach besitzt.
-  - Bei aktivierter 2FA in Cloudron erstellt der Benutzer im Cloudron-Profil einfach ein **E-Mail-App-Passwort**.
-  - Zugangsdaten werden verschlüsselt (`AES-256-GCM`) in PostgreSQL gespeichert; mehrere verbundene Postfächer können beim Verfassen direkt über das **Von**-Dropdown gewählt werden.
-- **Optional — Automatische Postfach-Erkennung via Cloudron API**: Wenn du in den Cloudron-App-Umgebungsvariablen ein **Read-Only Cloudron API-Token** als `CLOUDRON_API_TOKEN` hinterlegst, liest HOI über die Cloudron-API automatisch alle persönlichen und Gruppen-Postfächer des angemeldeten OIDC-Benutzers über alle Cloudron-Maildomains aus und zeigt sie als 1-Klick-Auswahl an.
+- **100 % passwortlos wie Cloudron Mail**: Nach dem OIDC-Login ruft HOI über die **Cloudron App Bridge** (`GET /user/mailboxes`) automatisch alle zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase ab und authentifiziert IMAP (`IDLE` + Sync + Archivsuche), SMTP (`\Sent`-Kopie) und ManageSieve (`RFC 5804`) komplett ohne E-Mail-Passwort über **OIDC Token Exchange (`urn:cloudron:mail`)**.
+- **Cloudron Mail Studio & Multi-Mailbox**: Postfach-Switcher in der Top-Leiste, pro Postfach konfigurierbare Identitäten & `+Subadressen`, Abwesenheitsnotizen, Server-Filterregeln, Weiterleitungen, Quota-Anzeige und Spam-Allowlist/Blocklist.
 
 ---
 

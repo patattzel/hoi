@@ -311,6 +311,56 @@ CREATE TABLE IF NOT EXISTS calendar_time_entries (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_cal_time_user ON calendar_time_entries(user_id, started_at DESC);
+
+-- =========================================================================
+-- HOI v2: Waiting on Reply, Sender Bundling, Unsubscribe Shield & Snippets
+-- =========================================================================
+ALTER TABLE threads ADD COLUMN IF NOT EXISTS is_waiting_on BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE threads ADD COLUMN IF NOT EXISTS waiting_since TIMESTAMPTZ;
+ALTER TABLE senders ADD COLUMN IF NOT EXISTS is_bundled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS unsubscribe_url TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS unsubscribe_mailto TEXT;
+
+CREATE TABLE IF NOT EXISTS snippets (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  shortcut TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(user_id, shortcut)
+);
+CREATE INDEX IF NOT EXISTS idx_snippets_user ON snippets(user_id, shortcut ASC);
+CREATE INDEX IF NOT EXISTS idx_threads_waiting_on ON threads(user_id, is_waiting_on) WHERE is_waiting_on = TRUE;
+
+-- =========================================================================
+-- HOI v2.1: Multi-Mailbox Attribution, Identities, IMAP UIDs & Contacts
+-- =========================================================================
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS identities_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS sieve_host TEXT NOT NULL DEFAULT '';
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS sieve_port INTEGER NOT NULL DEFAULT 4190;
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS sieve_secure BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS sync_spam_acl BOOLEAN NOT NULL DEFAULT TRUE;
+
+ALTER TABLE threads ADD COLUMN IF NOT EXISTS account_id TEXT REFERENCES mail_accounts(id) ON DELETE SET NULL;
+ALTER TABLE threads ADD COLUMN IF NOT EXISTS mailbox_email TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_threads_user_account ON threads(user_id, account_id, last_message_at DESC);
+
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS account_id TEXT REFERENCES mail_accounts(id) ON DELETE SET NULL;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS mailbox_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_to TEXT NOT NULL DEFAULT '';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS imap_uid INTEGER;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS imap_folder TEXT NOT NULL DEFAULT 'INBOX';
+
+CREATE TABLE IF NOT EXISTS collected_contacts (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  send_count INTEGER NOT NULL DEFAULT 1,
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_collected_contacts_user ON collected_contacts(user_id, send_count DESC, last_used_at DESC);
 `;
 
 export async function runMigrations(db: DbClient): Promise<void> {

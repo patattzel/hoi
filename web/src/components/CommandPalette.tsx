@@ -5,12 +5,15 @@ import {
   BookOpen,
   Calendar,
   Clock,
+  Columns2,
   FileText,
   Globe,
+  Hourglass,
   Inbox,
   Keyboard,
   Layers,
-  Moon,
+  Mail,
+  Palette,
   PenSquare,
   Play,
   Receipt,
@@ -18,22 +21,27 @@ import {
   Search,
   Settings,
   ShieldCheck,
-  Sun,
   Users,
   X,
 } from 'lucide-react';
-import type { ThreadSummary, User, ViewMode } from '../types';
+import type { LayoutMode, MailAccount, ThemeId, ThreadSummary, User, ViewMode } from '../types';
 import { api } from '../api';
-import { formatRelativeTime, strings } from '../i18n';
+import { formatRelativeTime, strings, THEME_META } from '../i18n';
 
 interface CommandPaletteProps {
   user: User;
+  accounts?: MailAccount[];
+  activeAccountId?: string;
   initialQuery?: string;
+  layoutMode: LayoutMode;
   onClose: () => void;
   onNavigate: (view: ViewMode) => void;
+  onSelectAccount?: (accountId: string) => void;
+  onSearchImapArchive?: (q: string) => void;
   onOpenThread: (threadId: string) => void;
   onCompose: () => void;
-  onToggleTheme: () => void;
+  onSetTheme: (theme: ThemeId) => void;
+  onToggleLayout: () => void;
   onToggleLocale: () => void;
   onOpenShortcuts: () => void;
   onApplySearchFilter: (q: string) => void;
@@ -50,12 +58,18 @@ interface PaletteEntry {
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   user,
+  accounts = [],
+  activeAccountId = 'all',
   initialQuery = '',
+  layoutMode,
   onClose,
   onNavigate,
+  onSelectAccount,
+  onSearchImapArchive,
   onOpenThread,
   onCompose,
-  onToggleTheme,
+  onSetTheme,
+  onToggleLayout,
   onToggleLocale,
   onOpenShortcuts,
   onApplySearchFilter,
@@ -77,12 +91,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       return;
     }
     const timer = window.setTimeout(() => {
-      void api.threads('everything', q).then((res) => {
+      void api.threads('everything', q, activeAccountId).then((res) => {
         setThreads(res.threads.slice(0, 6));
       });
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, activeAccountId]);
 
   const entries = useMemo<PaletteEntry[]>(() => {
     const q = query.trim().toLowerCase();
@@ -129,6 +143,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Calendar size={15} />,
         run: () => {
           onNavigate('calendar');
+          onClose();
+        },
+      },
+      {
+        id: 'nav-waiting-on',
+        group: 'navigate',
+        label: t.waitingOn,
+        hint: '8',
+        icon: <Hourglass size={15} />,
+        run: () => {
+          onNavigate('waiting_on');
           onClose();
         },
       },
@@ -251,6 +276,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: 'act-layout',
+        group: 'actions',
+        label:
+          layoutMode === 'split'
+            ? user.locale === 'de'
+              ? 'Zu Reading Desk wechseln'
+              : 'Switch to Reading Desk'
+            : user.locale === 'de'
+            ? 'Zu Split View wechseln'
+            : 'Switch to Split View',
+        hint: 'V',
+        icon: <Columns2 size={15} />,
+        run: () => {
+          onToggleLayout();
+          onClose();
+        },
+      },
+      {
         id: 'act-focus',
         group: 'actions',
         label: `${t.focusAndReply} starten`,
@@ -260,23 +303,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
-      {
-        id: 'act-theme',
-        group: 'actions',
-        label:
-          user.theme === 'dark'
-            ? user.locale === 'de'
-              ? 'Zu hellem Papier wechseln'
-              : 'Switch to light paper'
-            : user.locale === 'de'
-            ? 'Zu dunklem Schreibtisch wechseln'
-            : 'Switch to dark desk',
-        icon: user.theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />,
+      ...THEME_META.map((m) => ({
+        id: `act-theme-${m.id}`,
+        group: 'actions' as const,
+        label: `Theme: ${user.locale === 'de' ? m.labelDe : m.labelEn}`,
+        hint: user.theme === m.id ? (user.locale === 'de' ? 'Aktiv' : 'Active') : undefined,
+        icon: <Palette size={15} />,
         run: () => {
-          onToggleTheme();
+          onSetTheme(m.id);
           onClose();
         },
-      },
+      })),
       {
         id: 'act-locale',
         group: 'actions',
@@ -298,6 +335,35 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onOpenShortcuts();
         },
       },
+      ...(accounts.length > 1 && onSelectAccount
+        ? [
+            {
+              id: 'acc-all',
+              group: 'navigate' as const,
+              label:
+                user.locale === 'de'
+                  ? `Postfach: Alle Postfächer (${accounts.length})`
+                  : `Mailbox: All Mailboxes (${accounts.length})`,
+              hint: activeAccountId === 'all' ? 'Aktiv' : undefined,
+              icon: <Mail size={15} />,
+              run: () => {
+                onSelectAccount('all');
+                onClose();
+              },
+            },
+            ...accounts.map((acc) => ({
+              id: `acc-${acc.id}`,
+              group: 'navigate' as const,
+              label: `${user.locale === 'de' ? 'Postfach' : 'Mailbox'}: ${acc.email_address}`,
+              hint: activeAccountId === acc.id ? 'Aktiv' : undefined,
+              icon: <Mail size={15} />,
+              run: () => {
+                onSelectAccount(acc.id);
+                onClose();
+              },
+            })),
+          ]
+        : []),
     ];
 
     const threadEntries: PaletteEntry[] = threads.map((th) => ({
@@ -331,6 +397,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               onClose();
             },
           },
+          ...(onSearchImapArchive && accounts.length > 0
+            ? [
+                {
+                  id: 'act-imap-search',
+                  group: 'threads' as const,
+                  label:
+                    user.locale === 'de'
+                      ? `Im gesamten IMAP-Serverarchiv (Cloudron Solr) nach „${query.trim()}“ suchen`
+                      : `Search full IMAP server archive for "${query.trim()}"`,
+                  icon: <Search size={15} />,
+                  run: () => {
+                    onSearchImapArchive(query.trim());
+                    onClose();
+                  },
+                },
+              ]
+            : []),
         ]
       : [];
 
@@ -344,12 +427,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     threads,
     user.locale,
     user.theme,
+    layoutMode,
+    accounts,
+    activeAccountId,
     t,
     onClose,
     onNavigate,
+    onSelectAccount,
+    onSearchImapArchive,
     onOpenThread,
     onCompose,
-    onToggleTheme,
+    onSetTheme,
+    onToggleLayout,
     onToggleLocale,
     onOpenShortcuts,
     onApplySearchFilter,

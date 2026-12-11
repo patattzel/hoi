@@ -31,6 +31,9 @@ export interface HoiConfig {
       domain: string;
       domains: string[];
       serverHost: string;
+      sieveHost: string;
+      sievePort: number;
+      sieveSecure: boolean;
     };
     api: {
       enabled: boolean;
@@ -41,6 +44,12 @@ export interface HoiConfig {
       enabled: boolean;
       origin: string;
     };
+    scim: {
+      enabled: boolean;
+      origin: string;
+      token: string;
+    };
+    contactsOrigin: string;
     imap: {
       enabled: boolean;
       host: string;
@@ -153,6 +162,14 @@ function loadConfig(): HoiConfig {
     new Set([emailDomain.trim().toLowerCase(), ...rawEmailDomains].filter(Boolean))
   );
   const emailServerHost = process.env.CLOUDRON_EMAIL_SERVER_HOST || '';
+  const emailSieveHost =
+    process.env.CLOUDRON_EMAIL_SIEVE_SERVER || emailImapHost || emailSmtpHost || '';
+  const emailSievePort = Number(process.env.CLOUDRON_EMAIL_SIEVE_PORT || 4190);
+  const sieveTlsEnv = process.env.CLOUDRON_EMAIL_SIEVE_TLS;
+  const emailSieveSecure =
+    typeof sieveTlsEnv === 'string' && sieveTlsEnv.length > 0
+      ? sieveTlsEnv === 'true'
+      : !isCloudron;
 
   const imapHost = process.env.CLOUDRON_MAIL_IMAP_SERVER || process.env.IMAP_HOST || '';
   const imapImapsPort = Number(process.env.CLOUDRON_MAIL_IMAPS_PORT || 0);
@@ -178,7 +195,21 @@ function loadConfig(): HoiConfig {
     process.env.CLOUDRON_MAIL_FROM_DISPLAY_NAME || process.env.SMTP_FROM_NAME || '';
   const smtpDomain = process.env.CLOUDRON_MAIL_DOMAIN || emailDomain || imapDomain;
 
-  const oidcIssuer = process.env.CLOUDRON_OIDC_ISSUER || process.env.OIDC_ISSUER || '';
+  const rawDiscoveryUrl = (
+    process.env.CLOUDRON_OIDC_DISCOVERY_URL ||
+    process.env.OIDC_DISCOVERY_URL ||
+    ''
+  ).trim();
+  const derivedIssuerFromDiscovery = rawDiscoveryUrl
+    ? rawDiscoveryUrl.replace(/\/\.well-known\/openid-configuration\/?$/i, '').replace(/\/$/, '')
+    : '';
+  const oidcIssuer = (
+    process.env.CLOUDRON_OIDC_ISSUER ||
+    process.env.OIDC_ISSUER ||
+    derivedIssuerFromDiscovery
+  ).replace(/\/$/, '');
+  const oidcDiscoveryUrl =
+    rawDiscoveryUrl || (oidcIssuer ? `${oidcIssuer}/.well-known/openid-configuration` : '');
   const oidcClientId = process.env.CLOUDRON_OIDC_CLIENT_ID || process.env.OIDC_CLIENT_ID || '';
   const oidcClientSecret =
     process.env.CLOUDRON_OIDC_CLIENT_SECRET || process.env.OIDC_CLIENT_SECRET || '';
@@ -199,6 +230,17 @@ function loadConfig(): HoiConfig {
   const appBridgeOrigin = (
     process.env.CLOUDRON_APP_BRIDGE_ORIGIN ||
     (isCloudron ? 'http://172.18.0.1:3006' : '')
+  ).replace(/\/$/, '');
+
+  // Optional Cloudron SCIM user directory addon
+  const scimOrigin = (process.env.CLOUDRON_SCIM_ORIGIN || '').replace(/\/$/, '');
+  const scimToken = (process.env.CLOUDRON_SCIM_TOKEN || '').trim();
+
+  // Optional Cloudron Contacts origin
+  const rawContactsDomain = (process.env.CONTACTS_DOMAIN || '').trim();
+  const contactsOrigin = (
+    process.env.CLOUDRON_CONTACTS_ORIGIN ||
+    (rawContactsDomain ? `https://${rawContactsDomain.replace(/^https?:\/\//, '')}` : '')
   ).replace(/\/$/, '');
 
   const demoModeEnv = process.env.HOI_DEMO_MODE;
@@ -236,6 +278,9 @@ function loadConfig(): HoiConfig {
         domain: emailDomain || emailDomains[0] || '',
         domains: emailDomains,
         serverHost: emailServerHost,
+        sieveHost: emailSieveHost,
+        sievePort: emailSievePort || 4190,
+        sieveSecure: emailSieveSecure,
       },
       api: {
         enabled: Boolean(cloudronApiOrigin && cloudronApiToken),
@@ -246,6 +291,12 @@ function loadConfig(): HoiConfig {
         enabled: Boolean(appBridgeOrigin),
         origin: appBridgeOrigin,
       },
+      scim: {
+        enabled: Boolean(scimOrigin && scimToken),
+        origin: scimOrigin,
+        token: scimToken,
+      },
+      contactsOrigin,
       imap: {
         enabled: Boolean(imapHost && imapUser && imapPass),
         host: imapHost,
@@ -268,10 +319,10 @@ function loadConfig(): HoiConfig {
         domain: smtpDomain,
       },
       oidc: {
-        enabled: Boolean(oidcIssuer && oidcClientId && oidcClientSecret),
+        enabled: Boolean((oidcIssuer || oidcDiscoveryUrl) && oidcClientId && oidcClientSecret),
         providerName: process.env.CLOUDRON_OIDC_PROVIDER_NAME || 'Cloudron',
-        issuer: oidcIssuer.replace(/\/$/, ''),
-        discoveryUrl: process.env.CLOUDRON_OIDC_DISCOVERY_URL || `${oidcIssuer.replace(/\/$/, '')}/.well-known/openid-configuration`,
+        issuer: oidcIssuer,
+        discoveryUrl: oidcDiscoveryUrl,
         authEndpoint: process.env.CLOUDRON_OIDC_AUTH_ENDPOINT || '',
         tokenEndpoint: process.env.CLOUDRON_OIDC_TOKEN_ENDPOINT || '',
         profileEndpoint: process.env.CLOUDRON_OIDC_PROFILE_ENDPOINT || '',

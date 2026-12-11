@@ -1,31 +1,72 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Paperclip, Send, SkipForward } from 'lucide-react';
-import type { ThreadDetailResponse, ThreadSummary, User } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ListChecks,
+  Paperclip,
+  Send,
+  SkipForward,
+  StickyNote,
+} from 'lucide-react';
+import type { MailAccount, ThreadDetailResponse, ThreadSummary, User } from '../types';
 import { api } from '../api';
 import { formatBytes, strings } from '../i18n';
+import { HoiLogo } from './HoiBrand';
+import { ComposerAssistBar } from './ComposerAssistBar';
+import { collectSendableIdentities, resolveSmartReplyIdentityKey } from '../utils/identities';
 
 interface FocusReplyViewProps {
   queue: ThreadSummary[];
   user: User;
+  accounts?: MailAccount[];
   onExit: () => void;
   onDoneOne: () => void;
   onToast: (msg: string) => void;
+  onQueueSend: (
+    payload: {
+      to: string;
+      subject: string;
+      body: string;
+      fromAccountId?: string;
+      fromAddress?: string;
+      fromName?: string;
+      threadId: string;
+      inReplyTo?: string;
+      clearReplyLater?: boolean;
+      markWaitingOn?: boolean;
+      followUpDays?: number;
+    },
+    successMsg: string
+  ) => void;
 }
 
 export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
   queue,
   user,
+  accounts = [],
   onExit,
   onDoneOne,
   onToast,
+  onQueueSend,
 }) => {
   const t = strings[user.locale];
   const [index, setIndex] = useState(0);
   const [detail, setDetail] = useState<ThreadDetailResponse | null>(null);
   const [replyText, setReplyText] = useState('');
-  const [sending, setSending] = useState(false);
+  const [markWaitingOn, setMarkWaitingOn] = useState(false);
+  const [followUpDays, setFollowUpDays] = useState(0);
+  const [queuedIds, setQueuedIds] = useState<string[]>([]);
 
-  const current = queue[index];
+  const replyOptions = useMemo(() => collectSendableIdentities(accounts), [accounts]);
+  const [replyIdentityKey, setReplyIdentityKey] = useState('');
+
+  const activeQueue = queue.filter((th) => !queuedIds.includes(th.id));
+  const safeIndex = activeQueue.length > 0 ? Math.min(index, activeQueue.length - 1) : 0;
+  const current = activeQueue[safeIndex];
+
+  useEffect(() => {
+    setQueuedIds((prev) => prev.filter((id) => queue.some((th) => th.id === id)));
+  }, [queue]);
 
   useEffect(() => {
     if (!current) {
@@ -33,14 +74,19 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
       return;
     }
     setReplyText('');
-    void api.threadDetail(current.id).then(setDetail);
-  }, [current?.id]);
+    setMarkWaitingOn(false);
+    setFollowUpDays(0);
+    void api.threadDetail(current.id).then((d) => {
+      setDetail(d);
+      setReplyIdentityKey(resolveSmartReplyIdentityKey(replyOptions, d.messages, d.thread));
+    });
+  }, [current?.id, replyOptions]);
 
-  if (!current || queue.length === 0) {
+  if (!current || activeQueue.length === 0) {
     return (
       <div className="focus-desk">
         <div className="focus-topbar">
-          <span className="hoi-logo-mark">HOI</span>
+          <HoiLogo size={28} showWordmark />
           <button type="button" className="btn btn-sm" onClick={onExit}>
             <ArrowLeft size={14} /> {t.back} → {t.imbox}
           </button>
@@ -61,31 +107,39 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
     );
   }
 
-  const handleSendAndNext = async (e?: React.FormEvent) => {
+  const activeIdentity = replyOptions.find((o) => o.key === replyIdentityKey) || replyOptions[0];
+
+  const handleSendAndNext = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!replyText.trim() || !detail) return;
-    setSending(true);
-    try {
-      const lastInbound =
-        [...detail.messages].reverse().find((m) => m.direction === 'inbound') ||
-        detail.messages[detail.messages.length - 1];
+    const lastInbound =
+      [...detail.messages].reverse().find((m) => m.direction === 'inbound') ||
+      detail.messages[detail.messages.length - 1];
 
-      await api.sendMessage({
+    onQueueSend(
+      {
         to: lastInbound?.from_email || current.primary_sender_email,
         subject: current.subject.startsWith('Re:') ? current.subject : `Re: ${current.subject}`,
         body: replyText,
+        fromAccountId: activeIdentity?.accountId || current.account_id || undefined,
+        fromAddress: activeIdentity?.email || undefined,
+        fromName: activeIdentity?.displayName || undefined,
         threadId: current.id,
         inReplyTo: lastInbound?.rfc_message_id || undefined,
         clearReplyLater: true,
-      });
+        markWaitingOn,
+        followUpDays: markWaitingOn && followUpDays > 0 ? followUpDays : undefined,
+      },
+      user.locale === 'de' ? 'Gesendet & abgehakt' : 'Sent & cleared'
+    );
 
-      onToast(user.locale === 'de' ? 'Gesendet & abgehakt' : 'Sent & cleared');
-      onDoneOne();
-      if (index >= queue.length - 1) {
-        setIndex(0);
-      }
-    } finally {
-      setSending(false);
+    setQueuedIds((prev) => [...prev, current.id]);
+    setReplyText('');
+    setMarkWaitingOn(false);
+    setFollowUpDays(0);
+    onDoneOne();
+    if (safeIndex >= activeQueue.length - 1) {
+      setIndex(0);
     }
   };
 
@@ -93,12 +147,13 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
     <div className="focus-desk">
       <div className="focus-topbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <HoiLogo size={26} showWordmark={false} />
           <button type="button" className="btn btn-sm" onClick={onExit}>
-            <ArrowLeft size={14} /> Fokus beenden
+            <ArrowLeft size={14} /> {user.locale === 'de' ? 'Fokus beenden' : 'Exit focus'}
           </button>
           <span style={{ fontWeight: 700, fontSize: 15 }}>{t.focusAndReply}</span>
           <span className="badge badge-clay tabular-nums">
-            {index + 1} / {queue.length}
+            {safeIndex + 1} / {activeQueue.length}
           </span>
         </div>
 
@@ -112,9 +167,47 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
           <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginBottom: 4 }}>
             {current.primary_sender_name} · {current.primary_sender_email}
           </div>
-          <h2 style={{ margin: '0 0 16px', fontSize: 20, fontWeight: 700, letterSpacing: '-0.015em' }}>
+          <h2 style={{ margin: '0 0 14px', fontSize: 20, fontWeight: 700, letterSpacing: '-0.015em' }}>
             {current.subject}
           </h2>
+
+          {detail && (detail.notes.length > 0 || detail.steps.length > 0) && (
+            <div
+              style={{
+                background: 'var(--bg-desk)',
+                border: '1px solid var(--hairline)',
+                borderRadius: 'var(--r-md)',
+                padding: '10px 12px',
+                marginBottom: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 12.5,
+              }}
+            >
+              {detail.notes.map((n) => (
+                <div key={n.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, color: 'var(--stamp)' }}>
+                  <StickyNote size={13} style={{ marginTop: 2, flexShrink: 0 }} />
+                  <span>{n.content}</span>
+                </div>
+              ))}
+              {detail.steps.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', color: 'var(--ink-2)' }}>
+                  <ListChecks size={13} />
+                  {detail.steps.map((s) => (
+                    <span
+                      key={s.id}
+                      className={`steps-pill ${s.completed ? 'all-done' : ''}`}
+                      style={{ textDecoration: s.completed ? 'line-through' : 'none' }}
+                    >
+                      {s.title}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div style={{ overflowY: 'auto', maxHeight: 500, flex: 1 }}>
             {detail?.messages.map((m) => (
               <div
@@ -148,8 +241,31 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
         </div>
 
         <form className="focus-pane" onSubmit={handleSendAndNext}>
-          <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 10 }}>
-            Antwort an {current.primary_sender_name || current.primary_sender_email}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+            <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+              {user.locale === 'de' ? 'Antwort an' : 'Reply to'}{' '}
+              {current.primary_sender_name || current.primary_sender_email}
+            </div>
+            {replyOptions.length > 1 && (
+              <select
+                value={activeIdentity?.key || ''}
+                onChange={(e) => setReplyIdentityKey(e.target.value)}
+                style={{
+                  fontSize: 12,
+                  padding: '4px 8px',
+                  borderRadius: 'var(--r-sm)',
+                  border: '1px solid var(--hairline-strong)',
+                  background: 'var(--bg-desk)',
+                  color: 'var(--ink-2)',
+                }}
+              >
+                {replyOptions.map((o) => (
+                  <option key={o.key} value={o.key}>
+                    Von: {o.email}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <textarea
             id="focus-reply-textarea"
@@ -158,13 +274,13 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
-                void handleSendAndNext();
+                handleSendAndNext();
               }
             }}
             placeholder={t.replyPlaceholder}
             style={{
               flex: 1,
-              minHeight: 300,
+              minHeight: 280,
               padding: 14,
               border: '1px solid var(--hairline-strong)',
               borderRadius: 'var(--r-md)',
@@ -176,11 +292,26 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
             }}
             autoFocus
           />
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
+
+          <ComposerAssistBar
+            locale={user.locale}
+            currentText={replyText}
+            onInsertText={(txt) =>
+              setReplyText((prev) => (prev ? `${prev.replace(/\s*$/, '')}\n\n${txt}` : txt))
+            }
+            showWaitingOption
+            markWaitingOn={markWaitingOn}
+            onToggleWaitingOn={setMarkWaitingOn}
+            followUpDays={followUpDays}
+            onChangeFollowUpDays={setFollowUpDays}
+            onToast={onToast}
+          />
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12 }}>
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => setIndex((i) => (i + 1) % queue.length)}
+              onClick={() => setIndex((i) => (i + 1) % activeQueue.length)}
             >
               <SkipForward size={14} /> {t.skip}
             </button>
@@ -188,7 +319,7 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
               id="btn-focus-send"
               type="submit"
               className="btn btn-primary btn-sm"
-              disabled={sending || !replyText.trim()}
+              disabled={!replyText.trim()}
             >
               <Send size={14} /> {t.sendAndNext}
             </button>

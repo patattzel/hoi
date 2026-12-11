@@ -1,4 +1,68 @@
+import type { ThemeId } from './types';
+
 export type Locale = 'de' | 'en';
+
+export interface ThemeMeta {
+  id: ThemeId;
+  labelDe: string;
+  labelEn: string;
+  swatchBg: string;
+  swatchPaper: string;
+  swatchAccent: string;
+  isDark: boolean;
+}
+
+export const THEME_META: ThemeMeta[] = [
+  {
+    id: 'light',
+    labelDe: 'Swiss Cotton',
+    labelEn: 'Swiss Cotton',
+    swatchBg: '#f4f1ea',
+    swatchPaper: '#fcfbf8',
+    swatchAccent: '#1d4ed8',
+    isDark: false,
+  },
+  {
+    id: 'nordic_sand',
+    labelDe: 'Atelier Linen',
+    labelEn: 'Atelier Linen',
+    swatchBg: '#ece6da',
+    swatchPaper: '#f7f3eb',
+    swatchAccent: '#1b4965',
+    isDark: false,
+  },
+  {
+    id: 'dark',
+    labelDe: 'Obsidian Desk',
+    labelEn: 'Obsidian Desk',
+    swatchBg: '#111110',
+    swatchPaper: '#191816',
+    swatchAccent: '#6b96f8',
+    isDark: true,
+  },
+  {
+    id: 'tokyo_night',
+    labelDe: 'Tokyo Night',
+    labelEn: 'Tokyo Night',
+    swatchBg: '#131620',
+    swatchPaper: '#1a1e2c',
+    swatchAccent: '#7aa2f7',
+    isDark: true,
+  },
+  {
+    id: 'everforest',
+    labelDe: 'Alpine Pine',
+    labelEn: 'Alpine Pine',
+    swatchBg: '#1b2220',
+    swatchPaper: '#232b28',
+    swatchAccent: '#7fbbb3',
+    isDark: true,
+  },
+];
+
+export function isDarkTheme(theme: ThemeId | string | undefined): boolean {
+  return theme === 'dark' || theme === 'tokyo_night' || theme === 'everforest';
+}
 
 export const strings = {
   de: {
@@ -7,6 +71,7 @@ export const strings = {
     feed: 'The Feed',
     paperTrail: 'Paper Trail',
     bubbleUpView: 'Wiedervorlage',
+    waitingOn: 'Warten auf Antwort',
     everything: 'Alles',
     sent: 'Gesendet',
     ignored: 'Stummgeschaltet',
@@ -39,8 +104,8 @@ export const strings = {
     screenerSubtitle: 'Du entscheidest, wer dich erreichen darf. Neue Absender warten hier.',
     screenerEmptyTitle: 'Alles geprüft',
     screenerEmptySub: 'Keine neuen Absender warten auf deine Entscheidung.',
-    allowImbox: 'Ja → Imbox',
-    allowFeed: 'In The Feed',
+    allowImbox: 'Imbox',
+    allowFeed: 'The Feed',
     allowPaperTrail: 'Paper Trail',
     blockSender: 'Blockieren',
     feedSubtitle: 'Newsletter & Updates, direkt zum Lesen aufgeklappt.',
@@ -49,6 +114,8 @@ export const strings = {
     bubbleUpSubtitle: 'Zurückgestellte Threads, die zum gewählten Zeitpunkt wieder nach oben kommen.',
     replyLaterSubtitle: 'Alle Mails, auf die du noch antworten möchtest.',
     setAsideSubtitle: 'Infos und Codes, die du kurz griffbereit brauchst.',
+    waitingOnSubtitle:
+      'Gesendete Konversationen, bei denen du noch auf eine Rückmeldung wartest – klären sich bei Eingang einer Antwort automatisch.',
     simulateMail: 'Test-Mail empfangen',
     syncNow: 'IMAP synchronisieren',
     send: 'Senden',
@@ -70,7 +137,7 @@ export const strings = {
     stepsTitle: 'Schritte',
     addStepPlaceholder: 'Nächsten Schritt hinzufügen…',
     addReaction: 'Reaktion',
-    bottomSearch: 'Suchen & Springen',
+    bottomSearch: 'Suchen & Befehle',
     calendar: 'Kalender',
     calDay: 'Tag',
     calWeek: 'Woche',
@@ -81,6 +148,14 @@ export const strings = {
     calJournal: 'Tages-Journal',
     calTimeTrack: 'Zeiterfassung',
     calAddToCalendar: 'In Kalender',
+    bundleSenders: 'Absender bündeln',
+    unsubscribe: 'Abmelden',
+    snippets: 'Textbausteine',
+    insertFreeSlots: 'Freie Zeiten',
+    senderDossier: 'Dossier',
+    splitMode: 'Split',
+    deskMode: 'Desk',
+    todayBriefing: 'Heute',
   },
   en: {
     screener: 'The Screener',
@@ -88,6 +163,7 @@ export const strings = {
     feed: 'The Feed',
     paperTrail: 'Paper Trail',
     bubbleUpView: 'Bubble Up',
+    waitingOn: 'Awaiting Reply',
     everything: 'Everything',
     sent: 'Sent',
     ignored: 'Muted',
@@ -120,7 +196,7 @@ export const strings = {
     screenerSubtitle: 'You decide who reaches your Imbox. First-time senders wait here.',
     screenerEmptyTitle: 'All caught up',
     screenerEmptySub: 'No new senders are waiting for your decision.',
-    allowImbox: 'Yes → Imbox',
+    allowImbox: 'Imbox',
     allowFeed: 'The Feed',
     allowPaperTrail: 'Paper Trail',
     blockSender: 'Block',
@@ -130,6 +206,8 @@ export const strings = {
     bubbleUpSubtitle: 'Threads scheduled to return when the timing is right.',
     replyLaterSubtitle: 'Messages queued for thoughtful replies.',
     setAsideSubtitle: 'Details and codes kept close at hand.',
+    waitingOnSubtitle:
+      'Sent conversations waiting for a reply — automatically cleared as soon as they write back.',
     simulateMail: 'Receive test email',
     syncNow: 'Sync IMAP',
     send: 'Send',
@@ -151,7 +229,7 @@ export const strings = {
     stepsTitle: 'Steps',
     addStepPlaceholder: 'Add next step…',
     addReaction: 'React',
-    bottomSearch: 'Search & Jump',
+    bottomSearch: 'Search & Commands',
     calendar: 'Calendar',
     calDay: 'Day',
     calWeek: 'Week',
@@ -162,6 +240,14 @@ export const strings = {
     calJournal: 'Daily journal',
     calTimeTrack: 'Time tracking',
     calAddToCalendar: 'Add to calendar',
+    bundleSenders: 'Bundle senders',
+    unsubscribe: 'Unsubscribe',
+    snippets: 'Snippets',
+    insertFreeSlots: 'Free slots',
+    senderDossier: 'Dossier',
+    splitMode: 'Split',
+    deskMode: 'Desk',
+    todayBriefing: 'Today',
   },
 };
 
@@ -202,7 +288,7 @@ const LIGHT_STAMPS = [
   { bg: '#E5EAEF', fg: '#2C3E55', border: '#D2DCE6' }, // Slate Mist
   { bg: '#E4EBE4', fg: '#2D4433', border: '#CFE0CF' }, // Sage Wash
   { bg: '#F2E7DC', fg: '#5C3B22', border: '#E4D2C1' }, // Clay Sand
-  { bg: '#ECE6EF', fg: '#443652', border: '#DDD3E3' }, // Soft Plum Gray
+  { bg: '#ECEAE4', fg: '#443F35', border: '#DBD7CD' }, // Warm Taupe
   { bg: '#EFEBD9', fg: '#4F4524', border: '#DFD8BC' }, // Parchment Ochre
 ];
 
@@ -211,7 +297,7 @@ const DARK_STAMPS = [
   { bg: '#232B34', fg: '#BDCEE0', border: '#323E4B' },
   { bg: '#222D25', fg: '#B9D3BE', border: '#314136' },
   { bg: '#302721', fg: '#E0C6B0', border: '#43362D' },
-  { bg: '#2A2530', fg: '#CFC4DB', border: '#3B3444' },
+  { bg: '#262B30', fg: '#C8D0D8', border: '#353D45' },
   { bg: '#2E2A1E', fg: '#DED3AD', border: '#413C2A' },
 ];
 

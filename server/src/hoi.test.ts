@@ -1,10 +1,12 @@
 import http from 'node:http';
+import net from 'node:net';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.HOI_PGLITE_MEMORY = '1';
 process.env.HOI_DEMO_MODE = 'true';
 
+import { config } from './config.js';
 import { getDb, resetDbForTests } from './db/client.js';
 import { runMigrations } from './db/schema.js';
 import { createPkcePair, getOrCreateDefaultUser } from './services/auth.js';
@@ -21,6 +23,8 @@ import {
   verifyProxySignature,
 } from './services/sanitizer.js';
 import { ingestEmail } from './services/ingestion.js';
+import { isAddressAllowedForAccount } from './services/smtpSender.js';
+import { closeAllRealtimeConnections } from './services/realtimeHub.js';
 import { BubbleUpWorker } from './services/bubbleUpWorker.js';
 import { ImapSyncWorker } from './services/imapWorker.js';
 import { createApp } from './app.js';
@@ -673,6 +677,1296 @@ test('Cloudron App Bridge /user/mailboxes & RFC 8693 OIDC token exchange (urn:cl
     await db.close();
   }
 });
+
+test('Unsubscribe shield extracts HTML links and RFC 2369 List-Unsubscribe headers', async () => {
+  const html = `
+    <p>Monatlicher Digest</p>
+    <p><a href="https://news.example.org/unsubscribe?token=abc">Unsubscribe here</a></p>
+    <p>Oder per Mail: <a href="mailto:leave@news.example.org">Abmelden</a></p>
+  `;
+  const clean = sanitizeEmailHtml(html, '', { blockSpyPixels: true, proxyImages: false });
+  assert.equal(clean.unsubscribeUrl, 'https://news.example.org/unsubscribe?token=abc');
+  assert.equal(clean.unsubscribeMailto, 'mailto:leave@news.example.org');
+
+  await resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  try {
+    const user = await getOrCreateDefaultUser(db);
+    const { ingestRawMimeEmail } = await import('./services/ingestion.js');
+    const rawMime = [
+      'From: Studio Newsletter <digest@studio.example.ch>',
+      `To: ${user.email}`,
+      'Subject: Studio Ausgabe 42',
+      'Message-ID: <mime-unsub-42@studio.example.ch>',
+      'List-Unsubscribe: <https://studio.example.ch/unsub/42>, <mailto:unsub-42@studio.example.ch>',
+      'Content-Type: text/html; charset=utf-8',
+      '',
+      '<p>Kurze Notiz ohne eigenen Footer-Link.</p>',
+    ].join('\r\n');
+
+    const ingested = await ingestRawMimeEmail(db, user.id, rawMime);
+    assert.ok(ingested);
+    const msgRes = await db.query<{
+      unsubscribe_url: string | null;
+      unsubscribe_mailto: string | null;
+    }>(`SELECT unsubscribe_url, unsubscribe_mailto FROM messages WHERE id = $1`, [
+      ingested!.messageId,
+    ]);
+    assert.equal(msgRes.rows[0].unsubscribe_url, 'https://studio.example.ch/unsub/42');
+    assert.equal(msgRes.rows[0].unsubscribe_mailto, 'mailto:unsub-42@studio.example.ch');
+  } finally {
+    await db.close();
+  }
+});
+
+test('Waiting on Reply lifecycle, Bubble-Up scheduling, and inbound reply auto-clear', async () => {
+  await resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  const user = await getOrCreateDefaultUser(db);
+  const app = createApp(db, new ImapSyncWorker(db), new BubbleUpWorker(db));
+  const server = app.listen(0);
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const meRes = await fetch(`${base}/api/auth/me`);
+    const cookie = meRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const sendRes = await fetch(`${base}/api/messages/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        to: 'partner@atelier.ch',
+        subject: 'Offerte Projekt Basel',
+        body: 'Hallo, gib mir gern kurz Bescheid.',
+        markWaitingOn: true,
+        followUpDays: 3,
+      }),
+    });
+    assert.equal(sendRes.status, 200);
+    const sent = (await sendRes.json()) as { ok: boolean; threadId: string };
+    assert.equal(sent.ok, true);
+
+    const sumRes = (await (
+      await fetch(`${base}/api/summary`, { headers: { Cookie: cookie } })
+    ).json()) as { waitingOnCount: number };
+    assert.equal(sumRes.waitingOnCount, 1);
+
+    const waitingRes = (await (
+      await fetch(`${base}/api/threads?box=waiting_on`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      threads: Array<{
+        id: string;
+        is_waiting_on: boolean;
+        waiting_since: string | null;
+        bubble_up_at: string | null;
+      }>;
+    };
+    assert.equal(waitingRes.threads.length, 1);
+    assert.equal(waitingRes.threads[0].id, sent.threadId);
+    assert.equal(waitingRes.threads[0].is_waiting_on, true);
+    assert.ok(waitingRes.threads[0].waiting_since);
+    assert.ok(waitingRes.threads[0].bubble_up_at);
+
+    // Inbound reply on the same thread clears is_waiting_on automatically
+    const msgRow = await db.query<{ rfc_message_id: string | null }>(
+      `SELECT rfc_message_id FROM messages WHERE thread_id = $1 LIMIT 1`,
+      [sent.threadId]
+    );
+    await ingestEmail(db, {
+      userId: user.id,
+      inReplyTo: msgRow.rows[0]?.rfc_message_id || undefined,
+      from: { name: 'Partner', address: 'partner@atelier.ch' },
+      to: [{ name: user.display_name, address: user.email }],
+      subject: 'Re: Offerte Projekt Basel',
+      text: 'Passt perfekt, legen wir los!',
+      direction: 'inbound',
+      forceBox: 'imbox',
+    });
+
+    const sumAfter = (await (
+      await fetch(`${base}/api/summary`, { headers: { Cookie: cookie } })
+    ).json()) as { waitingOnCount: number };
+    assert.equal(sumAfter.waitingOnCount, 0);
+
+    const waitingAfter = (await (
+      await fetch(`${base}/api/threads?box=waiting_on`, { headers: { Cookie: cookie } })
+    ).json()) as { threads: Array<{ id: string }> };
+    assert.equal(waitingAfter.threads.length, 0);
+  } finally {
+    server.close();
+    await db.close();
+  }
+});
+
+test('Sender bundling, Dossier API, Snippets CRUD, and 5-theme settings work end-to-end', async () => {
+  await resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  const user = await getOrCreateDefaultUser(db);
+  const app = createApp(db, new ImapSyncWorker(db), new BubbleUpWorker(db));
+  const server = app.listen(0);
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const meRes = await fetch(`${base}/api/auth/me`);
+    const cookie = meRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    await ingestEmail(db, {
+      userId: user.id,
+      from: { name: 'Cloud Billing', address: 'billing@cloud.example.ch' },
+      to: [{ name: user.display_name, address: user.email }],
+      subject: 'Rechnung November',
+      text: 'Beleg #1',
+      forceBox: 'paper_trail',
+    });
+    await ingestEmail(db, {
+      userId: user.id,
+      from: { name: 'Cloud Billing', address: 'billing@cloud.example.ch' },
+      to: [{ name: user.display_name, address: user.email }],
+      subject: 'Rechnung Dezember',
+      text: 'Beleg #2',
+      forceBox: 'paper_trail',
+    });
+
+    const sendersRes = (await (
+      await fetch(`${base}/api/senders?status=paper_trail`, { headers: { Cookie: cookie } })
+    ).json()) as { senders: Array<{ id: string; email: string }> };
+    const sender = sendersRes.senders.find((s) => s.email === 'billing@cloud.example.ch');
+    assert.ok(sender);
+
+    const patchSender = await fetch(`${base}/api/senders/${sender!.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ is_bundled: true, notes: 'Monatliche Hosting-Rechnungen' }),
+    });
+    assert.equal(patchSender.status, 200);
+
+    const dossier = (await (
+      await fetch(`${base}/api/senders/${sender!.id}/dossier`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      sender: { is_bundled: boolean; notes: string };
+      threads: Array<{ id: string }>;
+      stats: { thread_count: number; message_count: number };
+    };
+    assert.equal(dossier.sender.is_bundled, true);
+    assert.equal(dossier.sender.notes, 'Monatliche Hosting-Rechnungen');
+    assert.equal(dossier.threads.length, 2);
+    assert.equal(dossier.stats.thread_count, 2);
+
+    const listThreads = (await (
+      await fetch(`${base}/api/threads?box=paper_trail`, { headers: { Cookie: cookie } })
+    ).json()) as { threads: Array<{ sender_bundled?: boolean }> };
+    assert.ok(listThreads.threads.some((th) => th.sender_bundled === true));
+
+    // Snippets CRUD
+    const initialSnippets = (await (
+      await fetch(`${base}/api/snippets`, { headers: { Cookie: cookie } })
+    ).json()) as { snippets: Array<{ id: string; shortcut: string }> };
+    assert.ok(initialSnippets.snippets.length >= 3);
+
+    const createdSnippetRes = await fetch(`${base}/api/snippets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ shortcut: '/danke', title: 'Kurz-Danke', body: 'Besten Dank!' }),
+    });
+    assert.ok(createdSnippetRes.ok);
+    const createdSnippet = (await createdSnippetRes.json()) as { snippet: { id: string } };
+
+    const delSnippet = await fetch(`${base}/api/snippets/${createdSnippet.snippet.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(delSnippet.status, 200);
+
+    const afterSnippets = (await (
+      await fetch(`${base}/api/snippets`, { headers: { Cookie: cookie } })
+    ).json()) as { snippets: Array<{ id: string }> };
+    assert.ok(!afterSnippets.snippets.some((s) => s.id === createdSnippet.snippet.id));
+
+    // All 5 Omarchy themes persist cleanly
+    for (const theme of ['light', 'nordic_sand', 'dark', 'tokyo_night', 'everforest'] as const) {
+      const res = await fetch(`${base}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ theme }),
+      });
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as { user: { theme: string } };
+      assert.equal(data.user.theme, theme);
+    }
+  } finally {
+    server.close();
+    await db.close();
+  }
+});
+
+test('Cloudron OIDC .well-known login, HTTP Basic callback, 3-mailbox/alias provisioning, and needsOidcReauth', async () => {
+  await resetDbForTests();
+  clearBridgeTokenCache();
+  const db = await getDb();
+  await runMigrations(db);
+
+  const authHeadersSeen: string[] = [];
+  const grantTypesSeen: string[] = [];
+  const bridgeMailboxes = [
+    {
+      name: 'pat',
+      domain: 'studio.ch',
+      aliases: [
+        { name: 'hello', domain: 'studio.ch' },
+        { name: 'billing', domain: 'studio.ch' },
+      ],
+    },
+    {
+      name: 'team',
+      domain: 'studio.ch',
+      aliases: [],
+    },
+    {
+      name: 'ops',
+      domain: 'atelier.ch',
+      aliases: [{ name: 'alerts', domain: 'atelier.ch' }],
+    },
+  ];
+
+  const mockServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    const addr = mockServer.address();
+    const origin = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+    if (url === '/openid/.well-known/openid-configuration') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          issuer: `${origin}/openid`,
+          authorization_endpoint: `${origin}/openid/auth`,
+          token_endpoint: `${origin}/openid/token`,
+          userinfo_endpoint: `${origin}/openid/userinfo`,
+          end_session_endpoint: `${origin}/openid/logout`,
+          revocation_endpoint: `${origin}/openid/revoke`,
+          scopes_supported: ['openid', 'profile', 'email', 'offline_access', 'contacts'],
+        })
+      );
+      return;
+    }
+
+    if (url === '/openid/token' && req.method === 'POST') {
+      const authHeader = String(req.headers.authorization || '');
+      authHeadersSeen.push(authHeader);
+      assert.ok(authHeader.startsWith('Basic '), 'Expected HTTP Basic client auth at OIDC token endpoint');
+      const expectedBasic = Buffer.from('hoi-oidc-id:hoi-oidc-secret').toString('base64');
+      assert.equal(authHeader, `Basic ${expectedBasic}`);
+
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      const grantType = params.get('grant_type') || '';
+      grantTypesSeen.push(grantType);
+
+      if (grantType === 'authorization_code') {
+        assert.equal(params.get('code'), 'cloudron-auth-code');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'oidc-access-token-1',
+            refresh_token: 'oidc-refresh-token-1',
+            expires_in: 3600,
+          })
+        );
+        return;
+      }
+
+      if (grantType === 'urn:ietf:params:oauth:grant-type:token-exchange') {
+        const resource = params.get('resource') || '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: resource === 'urn:cloudron:mail' ? 'mail-oidc-tok' : 'bridge-oidc-tok',
+            expires_in: 600,
+          })
+        );
+        return;
+      }
+    }
+
+    if (url === '/openid/userinfo' && req.method === 'GET') {
+      assert.equal(req.headers.authorization, 'Bearer oidc-access-token-1');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sub: 'cloudron-sub-pat',
+          username: 'pat',
+          name: 'Patrik Studio',
+          email: 'pat@studio.ch',
+        })
+      );
+      return;
+    }
+
+    if (url === '/user/mailboxes' && req.method === 'GET') {
+      assert.equal(req.headers.authorization, 'Bearer bridge-oidc-tok');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ mailboxes: bridgeMailboxes }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockAddr = mockServer.address();
+  assert.ok(mockAddr && typeof mockAddr === 'object');
+  const origin = `http://127.0.0.1:${mockAddr.port}`;
+
+  const prevEnv = {
+    CLOUDRON_OIDC_ISSUER: process.env.CLOUDRON_OIDC_ISSUER,
+    CLOUDRON_OIDC_DISCOVERY_URL: process.env.CLOUDRON_OIDC_DISCOVERY_URL,
+    CLOUDRON_OIDC_CLIENT_ID: process.env.CLOUDRON_OIDC_CLIENT_ID,
+    CLOUDRON_OIDC_CLIENT_SECRET: process.env.CLOUDRON_OIDC_CLIENT_SECRET,
+    CLOUDRON_APP_BRIDGE_ORIGIN: process.env.CLOUDRON_APP_BRIDGE_ORIGIN,
+    CLOUDRON_EMAIL_IMAP_SERVER: process.env.CLOUDRON_EMAIL_IMAP_SERVER,
+    CLOUDRON_EMAIL_IMAP_PORT: process.env.CLOUDRON_EMAIL_IMAP_PORT,
+  };
+  const prevOidcCfg = { ...config.cloudron.oidc };
+  const prevBridgeCfg = { ...config.cloudron.appBridge };
+  const prevEmailCfg = { ...config.cloudron.email };
+
+  process.env.CLOUDRON_OIDC_ISSUER = `${origin}/openid`;
+  process.env.CLOUDRON_OIDC_DISCOVERY_URL = `${origin}/openid/.well-known/openid-configuration`;
+  process.env.CLOUDRON_OIDC_CLIENT_ID = 'hoi-oidc-id';
+  process.env.CLOUDRON_OIDC_CLIENT_SECRET = 'hoi-oidc-secret';
+  process.env.CLOUDRON_APP_BRIDGE_ORIGIN = origin;
+  process.env.CLOUDRON_EMAIL_IMAP_SERVER = '127.0.0.1';
+  process.env.CLOUDRON_EMAIL_IMAP_PORT = '1';
+
+  config.cloudron.oidc.enabled = true;
+  config.cloudron.oidc.issuer = `${origin}/openid`;
+  config.cloudron.oidc.discoveryUrl = `${origin}/openid/.well-known/openid-configuration`;
+  config.cloudron.oidc.clientId = 'hoi-oidc-id';
+  config.cloudron.oidc.clientSecret = 'hoi-oidc-secret';
+  config.cloudron.appBridge.enabled = true;
+  config.cloudron.appBridge.origin = origin;
+  config.cloudron.email.enabled = true;
+  config.cloudron.email.imapHost = '127.0.0.1';
+  config.cloudron.email.imapPort = 1;
+  config.cloudron.email.imapSecure = false;
+
+  const imapWorker = new ImapSyncWorker(db);
+  const bubbleWorker = new BubbleUpWorker(db);
+  const app = createApp(db, imapWorker, bubbleWorker);
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Initiate OIDC login -> verify discovery scopes & state cookie
+    const loginRes = await fetch(`${base}/api/auth/oidc/login`, { redirect: 'manual' });
+    assert.equal(loginRes.status, 302);
+    const location = loginRes.headers.get('location') || '';
+    assert.ok(location.startsWith(`${origin}/openid/auth`));
+    const authUrl = new URL(location);
+    assert.ok(authUrl.searchParams.get('scope')?.includes('offline_access'));
+    assert.equal(authUrl.searchParams.get('prompt'), 'consent');
+    const state = authUrl.searchParams.get('state') || '';
+    assert.ok(state.length > 10);
+    const setCookies = loginRes.headers.getSetCookie?.() || [];
+    const oidcStateCookie =
+      setCookies.find((c) => c.startsWith('hoi_oidc_state='))?.split(';')[0] ||
+      (loginRes.headers.get('set-cookie')?.split(';')[0] || '');
+    assert.ok(oidcStateCookie.startsWith('hoi_oidc_state='));
+
+    // 2. OIDC Callback -> HTTP Basic code exchange -> auto-provision all 3 mailboxes & aliases
+    const cbRes = await fetch(
+      `${base}/api/auth/oidc/callback?code=cloudron-auth-code&state=${encodeURIComponent(state)}`,
+      {
+        headers: { Cookie: oidcStateCookie },
+        redirect: 'manual',
+      }
+    );
+    assert.equal(cbRes.status, 302);
+    assert.equal(cbRes.headers.get('location'), '/');
+    const cbCookies = cbRes.headers.getSetCookie?.() || [];
+    const sessionCookie =
+      cbCookies.find((c) => c.startsWith('hoi_session='))?.split(';')[0] ||
+      (cbRes.headers.get('set-cookie')?.split(';')[0] || '');
+    assert.ok(sessionCookie.startsWith('hoi_session='));
+    assert.ok(grantTypesSeen.includes('authorization_code'));
+    assert.ok(grantTypesSeen.includes('urn:ietf:params:oauth:grant-type:token-exchange'));
+
+    // 3. /api/auth/me exposes all 3 provisioned mailboxes, aliases & merged identities
+    const meData = (await (
+      await fetch(`${base}/api/auth/me`, { headers: { Cookie: sessionCookie } })
+    ).json()) as {
+      user: { id: string; email: string };
+      accounts: Array<{
+        id: string;
+        email_address: string;
+        aliases_json: string[];
+        identities_json: Array<{ email: string; source: string; isPrimary: boolean }>;
+      }>;
+      cloudron: { bridgeActive: boolean; needsOidcReauth: boolean };
+    };
+
+    assert.equal(meData.user.email, 'pat@studio.ch');
+    assert.equal(meData.accounts.length, 3);
+    assert.equal(meData.cloudron.bridgeActive, true);
+    assert.equal(meData.cloudron.needsOidcReauth, false);
+
+    const patAcc = meData.accounts.find((a) => a.email_address === 'pat@studio.ch');
+    assert.ok(patAcc);
+    assert.deepEqual(patAcc!.aliases_json.sort(), ['billing@studio.ch', 'hello@studio.ch']);
+    assert.equal(patAcc!.identities_json.length, 3);
+    assert.ok(patAcc!.identities_json.some((i) => i.email === 'hello@studio.ch' && i.source === 'cloudron_alias'));
+
+    // 4. /api/cloudron/mailboxes merges App Bridge aliases cleanly
+    const mbList = (await (
+      await fetch(`${base}/api/cloudron/mailboxes`, { headers: { Cookie: sessionCookie } })
+    ).json()) as {
+      bridgeActive: boolean;
+      discoverySource: string;
+      mailboxes: Array<{ email: string; aliases?: string[]; connected: boolean }>;
+    };
+    assert.equal(mbList.bridgeActive, true);
+    assert.equal(mbList.discoverySource, 'cloudron-app-bridge');
+    assert.equal(mbList.mailboxes.length, 3);
+    const opsMb = mbList.mailboxes.find((m) => m.email === 'ops@atelier.ch');
+    assert.ok(opsMb);
+    assert.equal(opsMb!.connected, true);
+    assert.deepEqual(opsMb!.aliases, ['alerts@atelier.ch']);
+
+    // 5. Clearing stored OIDC tokens surfaces needsOidcReauth: true in /api/auth/me
+    await db.query(
+      `UPDATE users
+       SET oidc_access_token = NULL, oidc_refresh_token = NULL, oidc_token_expires_at = NULL
+       WHERE id = $1`,
+      [meData.user.id]
+    );
+    clearBridgeTokenCache();
+    const reauthMe = (await (
+      await fetch(`${base}/api/auth/me`, { headers: { Cookie: sessionCookie } })
+    ).json()) as { cloudron: { needsOidcReauth: boolean } };
+    assert.equal(reauthMe.cloudron.needsOidcReauth, true);
+  } finally {
+    Object.assign(config.cloudron.oidc, prevOidcCfg);
+    Object.assign(config.cloudron.appBridge, prevBridgeCfg);
+    Object.assign(config.cloudron.email, prevEmailCfg);
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    clearBridgeTokenCache();
+    closeAllRealtimeConnections();
+    await imapWorker.stop();
+    server.closeAllConnections?.();
+    server.close();
+    mockServer.close();
+    await db.close();
+  }
+});
+
+test('Multi-mailbox account filtering, perAccount summary, alias/+tag validation, and contact autocomplete', async () => {
+  await resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  const user = await getOrCreateDefaultUser(db);
+
+  const accAId = 'acc-multi-a';
+  const accBId = 'acc-multi-b';
+
+  await db.query(
+    `INSERT INTO mail_accounts (
+       id, user_id, label, email_address, imap_host, imap_port, imap_secure, imap_user, imap_pass,
+       smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass,
+       is_primary, is_cloudron_default, auth_mode, aliases_json, identities_json, enabled
+     ) VALUES
+       ($1, $3, 'Studio Pat', 'pat@studio.ch', '', 993, FALSE, 'pat@studio.ch', '',
+        '', 587, FALSE, 'pat@studio.ch', '', TRUE, FALSE, 'password',
+        '["hello@studio.ch"]'::jsonb,
+        '[{"id":"id-1","email":"pat@studio.ch","displayName":"Pat","signature":"","isPrimary":true,"isDefault":true,"source":"primary"},{"id":"id-2","email":"hello@studio.ch","displayName":"Studio Hello","signature":"","isPrimary":false,"isDefault":false,"source":"cloudron_alias"}]'::jsonb,
+        TRUE),
+       ($2, $3, 'Ops Atelier', 'ops@atelier.ch', '', 993, FALSE, 'ops@atelier.ch', '',
+        '', 587, FALSE, 'ops@atelier.ch', '', FALSE, FALSE, 'password',
+        '[]'::jsonb, '[]'::jsonb, TRUE)`,
+    [accAId, accBId, user.id]
+  );
+
+  // Unit validation for primary, aliases, and +tag subaddressing
+  assert.equal(
+    isAddressAllowedForAccount('pat@studio.ch', 'pat@studio.ch', ['hello@studio.ch'], []),
+    true
+  );
+  assert.equal(
+    isAddressAllowedForAccount('hello@studio.ch', 'pat@studio.ch', ['hello@studio.ch'], []),
+    true
+  );
+  assert.equal(
+    isAddressAllowedForAccount('hello+projekt42@studio.ch', 'pat@studio.ch', ['hello@studio.ch'], []),
+    true
+  );
+  assert.equal(
+    isAddressAllowedForAccount('ops@atelier.ch', 'pat@studio.ch', ['hello@studio.ch'], []),
+    false
+  );
+  assert.equal(
+    isAddressAllowedForAccount('spoof@evil.org', 'pat@studio.ch', ['hello@studio.ch'], []),
+    false
+  );
+
+  // Ingest 2 messages attributed to Account A and 1 attributed to Account B
+  await ingestEmail(db, {
+    userId: user.id,
+    accountId: accAId,
+    mailboxEmail: 'pat@studio.ch',
+    deliveredTo: 'hello@studio.ch',
+    from: { name: 'Lisa', address: 'lisa@client.ch' },
+    to: [{ name: 'Hello', address: 'hello@studio.ch' }],
+    subject: 'Projekt Alpha Brief',
+    text: 'Bitte Feedback zu Alpha.',
+    forceBox: 'imbox',
+  });
+  await ingestEmail(db, {
+    userId: user.id,
+    accountId: accAId,
+    mailboxEmail: 'pat@studio.ch',
+    deliveredTo: 'pat+shop@studio.ch',
+    from: { name: 'Shop', address: 'bestellung@shop.ch' },
+    to: [{ name: 'Pat', address: 'pat+shop@studio.ch' }],
+    subject: 'Bestellung bestätigt',
+    text: 'Paket ist unterwegs.',
+    forceBox: 'imbox',
+  });
+  await ingestEmail(db, {
+    userId: user.id,
+    accountId: accBId,
+    mailboxEmail: 'ops@atelier.ch',
+    deliveredTo: 'ops@atelier.ch',
+    from: { name: 'Monitor', address: 'ping@monitor.ch' },
+    to: [{ name: 'Ops', address: 'ops@atelier.ch' }],
+    subject: 'Node Status OK',
+    text: 'Alle Dienste online.',
+    forceBox: 'imbox',
+  });
+
+  const imapWorker = new ImapSyncWorker(db);
+  const app = createApp(db, imapWorker, new BubbleUpWorker(db));
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const meRes = await fetch(`${base}/api/auth/me`);
+    const cookie = meRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    // 1. /api/summary perAccount totals + scoped ?accountId
+    const sumAll = (await (
+      await fetch(`${base}/api/summary`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      imboxTotal: number;
+      perAccount?: Array<{ accountId: string; mailboxEmail: string; imboxUnseen: number; totalCount: number }>;
+    };
+    assert.equal(sumAll.imboxTotal, 3);
+    assert.equal(sumAll.perAccount?.length, 2);
+    assert.equal(sumAll.perAccount?.find((p) => p.accountId === accAId)?.imboxUnseen, 2);
+    assert.equal(sumAll.perAccount?.find((p) => p.accountId === accBId)?.imboxUnseen, 1);
+
+    const sumB = (await (
+      await fetch(`${base}/api/summary?accountId=${accBId}`, { headers: { Cookie: cookie } })
+    ).json()) as { imboxTotal: number };
+    assert.equal(sumB.imboxTotal, 1);
+
+    // 2. /api/threads?accountId= filtering
+    const threadsA = (await (
+      await fetch(`${base}/api/threads?box=imbox&accountId=${accAId}`, {
+        headers: { Cookie: cookie },
+      })
+    ).json()) as { threads: Array<{ account_id: string | null; mailbox_email?: string }> };
+    assert.equal(threadsA.threads.length, 2);
+    assert.ok(threadsA.threads.every((th) => th.account_id === accAId));
+
+    const threadsB = (await (
+      await fetch(`${base}/api/threads?box=imbox&accountId=${accBId}`, {
+        headers: { Cookie: cookie },
+      })
+    ).json()) as { threads: Array<{ account_id: string | null; subject: string }> };
+    assert.equal(threadsB.threads.length, 1);
+    assert.equal(threadsB.threads[0].subject, 'Node Status OK');
+
+    // 3. Send with +tag subaddress based on alias
+    const sendPlusRes = await fetch(`${base}/api/messages/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        to: 'Klara <klara@kunde.ch>',
+        subject: 'Subaddress Versand',
+        body: 'Hallo Klara!',
+        fromAccountId: accAId,
+        fromAddress: 'hello+projekt42@studio.ch',
+        fromName: 'Studio Projekt',
+      }),
+    });
+    assert.equal(sendPlusRes.status, 200);
+    const sendPlusData = (await sendPlusRes.json()) as {
+      ok: boolean;
+      fromAddress: string;
+      threadId: string;
+    };
+    assert.equal(sendPlusData.fromAddress, 'hello+projekt42@studio.ch');
+
+    const sentMsg = await db.query<{ from_email: string; account_id: string }>(
+      `SELECT from_email, account_id FROM messages WHERE thread_id = $1 LIMIT 1`,
+      [sendPlusData.threadId]
+    );
+    assert.equal(sentMsg.rows[0].from_email, 'hello+projekt42@studio.ch');
+    assert.equal(sentMsg.rows[0].account_id, accAId);
+
+    // 4. Reject unauthorized identity on /identities (400) & sanitize spoof attempt on /send
+    const badIdRes = await fetch(`${base}/api/accounts/${accAId}/identities`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        identities: [{ email: 'attacker@evil.org', displayName: 'Spoof' }],
+      }),
+    });
+    assert.equal(badIdRes.status, 400);
+
+    const spoofSendRes = await fetch(`${base}/api/messages/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        to: 'klara@kunde.ch',
+        subject: 'Spoof check',
+        body: 'Test',
+        fromAccountId: accAId,
+        fromAddress: 'attacker@evil.org',
+      }),
+    });
+    assert.equal(spoofSendRes.status, 200);
+    const spoofSendData = (await spoofSendRes.json()) as { fromAddress: string };
+    assert.equal(spoofSendData.fromAddress, 'pat@studio.ch');
+
+    // 5. Recipient contact autocomplete suggests collected + screened contacts
+    const suggestRes = (await (
+      await fetch(`${base}/api/contacts/suggest?q=klara`, { headers: { Cookie: cookie } })
+    ).json()) as { contacts: Array<{ email: string; name: string }> };
+    assert.ok(suggestRes.contacts.some((c) => c.email === 'klara@kunde.ch'));
+  } finally {
+    await imapWorker.stop();
+    server.closeAllConnections?.();
+    server.close();
+    await db.close();
+  }
+});
+
+test('ManageSieve RFC 5804 end-to-end: Vacation, Forwarding, and Filter rules CRUD', async () => {
+  await resetDbForTests();
+  const db = await getDb();
+  await runMigrations(db);
+  const user = await getOrCreateDefaultUser(db);
+
+  const scripts = new Map<string, { content: string; active: boolean }>();
+  const sieveServer = net.createServer((sock) => {
+    let buf = Buffer.alloc(0);
+    let pendingLiteral: { cmdName: 'PUTSCRIPT' | 'CHECKSCRIPT'; scriptName: string; length: number } | null = null;
+
+    sock.write(
+      '"IMPLEMENTATION" "Dovecot Pigeonhole"\r\n' +
+        '"SASL" "PLAIN"\r\n' +
+        '"SIEVE" "fileinto vacation imap4flags body copy relational"\r\n' +
+        'OK "Dovecot ready."\r\n'
+    );
+
+    const processBuf = () => {
+      while (true) {
+        if (pendingLiteral) {
+          if (buf.length < pendingLiteral.length + 2) return;
+          const bodyBuf = buf.subarray(0, pendingLiteral.length);
+          buf = buf.subarray(pendingLiteral.length + 2);
+          const { cmdName, scriptName } = pendingLiteral;
+          pendingLiteral = null;
+          if (cmdName === 'PUTSCRIPT') {
+            const prev = scripts.get(scriptName);
+            scripts.set(scriptName, {
+              content: bodyBuf.toString('utf8'),
+              active: prev?.active ?? false,
+            });
+            sock.write('OK "Putscript completed."\r\n');
+          } else {
+            sock.write('OK "Checkscript completed."\r\n');
+          }
+          continue;
+        }
+
+        const crlfIdx = buf.indexOf('\r\n');
+        if (crlfIdx === -1) return;
+        const line = buf.subarray(0, crlfIdx).toString('utf8');
+        buf = buf.subarray(crlfIdx + 2);
+
+        if (/^AUTHENTICATE\b/i.test(line)) {
+          sock.write('OK "Logged in."\r\n');
+        } else if (/^LISTSCRIPTS$/i.test(line)) {
+          for (const [name, meta] of scripts.entries()) {
+            sock.write(`"${name}"${meta.active ? ' ACTIVE' : ''}\r\n`);
+          }
+          sock.write('OK "Listscripts completed."\r\n');
+        } else if (/^GETSCRIPT\s+"([^"]+)"$/i.test(line)) {
+          const m = line.match(/^GETSCRIPT\s+"([^"]+)"$/i)!;
+          const content = scripts.get(m[1])?.content || '';
+          const bytes = Buffer.from(content, 'utf8');
+          sock.write(`{${bytes.length}}\r\n`);
+          sock.write(bytes);
+          sock.write('\r\nOK "Getscript completed."\r\n');
+        } else if (/^CHECKSCRIPT\s+\{(\d+)\+?\}$/i.test(line)) {
+          const m = line.match(/^CHECKSCRIPT\s+\{(\d+)\+?\}$/i)!;
+          pendingLiteral = {
+            cmdName: 'CHECKSCRIPT',
+            scriptName: '',
+            length: parseInt(m[1], 10),
+          };
+        } else if (/^PUTSCRIPT\s+"([^"]+)"\s+\{(\d+)\+?\}$/i.test(line)) {
+          const m = line.match(/^PUTSCRIPT\s+"([^"]+)"\s+\{(\d+)\+?\}$/i)!;
+          pendingLiteral = {
+            cmdName: 'PUTSCRIPT',
+            scriptName: m[1],
+            length: parseInt(m[2], 10),
+          };
+        } else if (/^SETACTIVE\s+"([^"]+)"$/i.test(line)) {
+          const m = line.match(/^SETACTIVE\s+"([^"]+)"$/i)!;
+          for (const [name, meta] of scripts.entries()) {
+            meta.active = name === m[1];
+          }
+          sock.write('OK "Setactive completed."\r\n');
+        } else if (/^LOGOUT$/i.test(line)) {
+          sock.write('OK "Logout completed."\r\n');
+          sock.end();
+          return;
+        } else {
+          sock.write('NO "Unsupported command"\r\n');
+        }
+      }
+    };
+
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      processBuf();
+    });
+  });
+
+  await new Promise<void>((resolve) => sieveServer.listen(0, '127.0.0.1', resolve));
+  const sieveAddr = sieveServer.address();
+  assert.ok(sieveAddr && typeof sieveAddr === 'object');
+
+  const accId = 'acc-sieve-test';
+  await db.query(
+    `INSERT INTO mail_accounts (
+       id, user_id, label, email_address,
+       imap_host, imap_port, imap_secure, imap_user, imap_pass,
+       sieve_host, sieve_port, sieve_secure, auth_mode, enabled
+     ) VALUES (
+       $1, $2, 'Sieve Box', 'pat@studio.ch',
+       '127.0.0.1', 1, FALSE, 'pat@studio.ch', $3,
+       '127.0.0.1', $4, FALSE, 'password', TRUE
+     )`,
+    [accId, user.id, encryptSecret('sieve-pass'), sieveAddr.port]
+  );
+
+  const imapWorker = new ImapSyncWorker(db);
+  const app = createApp(db, imapWorker, new BubbleUpWorker(db));
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const meRes = await fetch(`${base}/api/auth/me`);
+    const cookie = meRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    // 1. Initial empty Sieve overview
+    const initial = (await (
+      await fetch(`${base}/api/accounts/${accId}/sieve`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      available: boolean;
+      vacation: { enabled: boolean };
+      forwarding: { enabled: boolean };
+      filters: unknown[];
+    };
+    assert.equal(initial.available, true);
+    assert.equal(initial.vacation.enabled, false);
+    assert.equal(initial.forwarding.enabled, false);
+    assert.equal(initial.filters.length, 0);
+
+    // 2. Save Vacation Responder
+    const vacRes = await fetch(`${base}/api/accounts/${accId}/sieve/vacation`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        enabled: true,
+        subject: 'Sommerferien',
+        message: 'Bin in den Bergen bis Montag.',
+        days: 5,
+        startDate: '2026-07-01',
+        endDate: '2026-07-15',
+        addresses: ['pat@studio.ch'],
+      }),
+    });
+    assert.equal(vacRes.status, 200);
+
+    // 3. Save Forwarding
+    const fwdRes = await fetch(`${base}/api/accounts/${accId}/sieve/forwarding`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ enabled: true, address: 'backup@studio.ch' }),
+    });
+    assert.equal(fwdRes.status, 200);
+
+    // 4. Create Filter Rule
+    const createFilterRes = await fetch(`${base}/api/accounts/${accId}/sieve/filters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: 'Rechnungen sortieren',
+        enabled: true,
+        conditionJoin: 'allof',
+        conditions: [{ field: 'subject', mode: 'contains', value: 'Rechnung' }],
+        actions: [{ type: 'move', folder: 'Accounting' }],
+        stop: true,
+      }),
+    });
+    assert.equal(createFilterRes.status, 201);
+    const createdFilter = (await createFilterRes.json()) as {
+      filter: { id: string; name: string };
+    };
+    assert.ok(createdFilter.filter.id);
+
+    // 5. Patch Filter Rule
+    const patchFilterRes = await fetch(
+      `${base}/api/accounts/${accId}/sieve/filters/${createdFilter.filter.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ name: 'Rechnungen Archiv', enabled: false }),
+      }
+    );
+    assert.equal(patchFilterRes.status, 200);
+
+    // 6. Verify round-trip readback and raw Cloudron Sieve block markers
+    const updated = (await (
+      await fetch(`${base}/api/accounts/${accId}/sieve`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      available: boolean;
+      vacation: { enabled: boolean; subject: string; startDate: string };
+      forwarding: { enabled: boolean; address: string };
+      filters: Array<{ id: string; name: string; enabled: boolean }>;
+    };
+    assert.equal(updated.vacation.enabled, true);
+    assert.equal(updated.vacation.subject, 'Sommerferien');
+    assert.equal(updated.forwarding.enabled, true);
+    assert.equal(updated.forwarding.address, 'backup@studio.ch');
+    assert.equal(updated.filters.length, 1);
+    assert.equal(updated.filters[0].name, 'Rechnungen Archiv');
+    assert.equal(updated.filters[0].enabled, false);
+
+    const rawScript = scripts.get('cloudron-mail-filters')?.content || '';
+    assert.ok(rawScript.includes('# BEGIN cloudron-mail-vacation'));
+    assert.ok(rawScript.includes('# BEGIN cloudron-mail-forwarding'));
+    assert.ok(rawScript.includes('# BEGIN cloudron-mail-filters'));
+
+    // 7. Delete Filter Rule while preserving Vacation + Forwarding
+    const delRes = await fetch(
+      `${base}/api/accounts/${accId}/sieve/filters/${createdFilter.filter.id}`,
+      { method: 'DELETE', headers: { Cookie: cookie } }
+    );
+    assert.equal(delRes.status, 200);
+
+    const finalOverview = (await (
+      await fetch(`${base}/api/accounts/${accId}/sieve`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      vacation: { enabled: boolean };
+      forwarding: { enabled: boolean };
+      filters: unknown[];
+    };
+    assert.equal(finalOverview.filters.length, 0);
+    assert.equal(finalOverview.vacation.enabled, true);
+    assert.equal(finalOverview.forwarding.enabled, true);
+  } finally {
+    await imapWorker.stop();
+    server.closeAllConnections?.();
+    server.close();
+    sieveServer.close();
+    await db.close();
+  }
+});
+
+test('Cloudron App Bridge Quota, AutoExpunge, and Spam Allowlist/Blocklist endpoints', async () => {
+  await resetDbForTests();
+  clearBridgeTokenCache();
+  const db = await getDb();
+  await runMigrations(db);
+  const user = await getOrCreateDefaultUser(db);
+
+  let allowlist = ['friend@atelier.ch'];
+  let blocklist = ['promo@noise.org'];
+
+  const mockBridge = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    const addr = mockBridge.address();
+    const origin = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+    if (url === '/openid/.well-known/openid-configuration') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          issuer: `${origin}/openid`,
+          token_endpoint: `${origin}/openid/token`,
+        })
+      );
+      return;
+    }
+    if (url === '/openid/token' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'bridge-status-tok', expires_in: 600 }));
+      return;
+    }
+    if (url === '/user/mailboxes/pat/studio.ch/usage' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ diskSize: 104857600, storageQuota: 536870912 }));
+      return;
+    }
+    if (url === '/user/mailboxes/pat/studio.ch/spam_learn' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ learnedSpam: 19, learnedHam: 84 }));
+      return;
+    }
+    if (url === '/user/mailboxes/pat/studio.ch/spam_allowlist') {
+      if (req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.from(c));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { allowlist: string[] };
+        allowlist = body.allowlist || [];
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ allowlist }));
+      return;
+    }
+    if (url === '/user/mailboxes/pat/studio.ch/spam_blocklist') {
+      if (req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.from(c));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { blocklist: string[] };
+        blocklist = body.blocklist || [];
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ blocklist }));
+      return;
+    }
+    if (url === '/mail/autoexpunge' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ spam: 30, trash: 14 }));
+      return;
+    }
+    if (url === '/user/mailboxes' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ mailboxes: [{ name: 'pat', domain: 'studio.ch', aliases: [] }] }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  await new Promise<void>((resolve) => mockBridge.listen(0, '127.0.0.1', resolve));
+  const mockAddr = mockBridge.address();
+  assert.ok(mockAddr && typeof mockAddr === 'object');
+  const origin = `http://127.0.0.1:${mockAddr.port}`;
+
+  const prevEnv = {
+    CLOUDRON_OIDC_ISSUER: process.env.CLOUDRON_OIDC_ISSUER,
+    CLOUDRON_OIDC_DISCOVERY_URL: process.env.CLOUDRON_OIDC_DISCOVERY_URL,
+    CLOUDRON_OIDC_CLIENT_ID: process.env.CLOUDRON_OIDC_CLIENT_ID,
+    CLOUDRON_OIDC_CLIENT_SECRET: process.env.CLOUDRON_OIDC_CLIENT_SECRET,
+    CLOUDRON_APP_BRIDGE_ORIGIN: process.env.CLOUDRON_APP_BRIDGE_ORIGIN,
+  };
+  process.env.CLOUDRON_OIDC_ISSUER = `${origin}/openid`;
+  process.env.CLOUDRON_OIDC_DISCOVERY_URL = `${origin}/openid/.well-known/openid-configuration`;
+  process.env.CLOUDRON_OIDC_CLIENT_ID = 'hoi-test-client';
+  process.env.CLOUDRON_OIDC_CLIENT_SECRET = 'hoi-test-secret';
+  process.env.CLOUDRON_APP_BRIDGE_ORIGIN = origin;
+
+  await saveUserOidcTokens(db, user.id, {
+    accessToken: 'user-oidc-token-for-status',
+    refreshToken: 'user-oidc-refresh',
+    expiresIn: 3600,
+  });
+
+  const accId = 'acc-cloudron-status';
+  await db.query(
+    `INSERT INTO mail_accounts (
+       id, user_id, label, email_address, imap_host, imap_port, imap_user, imap_pass,
+       is_cloudron_default, auth_mode, sync_spam_acl, enabled
+     ) VALUES (
+       $1, $2, 'Cloudron Pat', 'pat@studio.ch', '127.0.0.1', 1, 'pat@studio.ch', '',
+       TRUE, 'cloudron_oidc', TRUE, TRUE
+     )`,
+    [accId, user.id]
+  );
+
+  const imapWorker = new ImapSyncWorker(db);
+  const app = createApp(db, imapWorker, new BubbleUpWorker(db));
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: user.email, password: 'hoi-local-admin' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const statusBefore = (await (
+      await fetch(`${base}/api/accounts/${accId}/cloudron-status`, {
+        headers: { Cookie: cookie },
+      })
+    ).json()) as {
+      supported: boolean;
+      usage: { diskSize: number; storageQuota: number } | null;
+      spamLearn: { learnedSpam?: number; learnedHam?: number } | null;
+      allowlist: string[];
+      blocklist: string[];
+      autoexpunge: { spam: number; trash: number } | null;
+    };
+    assert.equal(statusBefore.supported, true);
+    assert.equal(statusBefore.usage?.diskSize, 104857600);
+    assert.equal(statusBefore.usage?.storageQuota, 536870912);
+    assert.equal(statusBefore.spamLearn?.learnedSpam, 19);
+    assert.equal(statusBefore.autoexpunge?.spam, 30);
+    assert.deepEqual(statusBefore.allowlist, ['friend@atelier.ch']);
+    assert.deepEqual(statusBefore.blocklist, ['promo@noise.org']);
+
+    const aclUpdateRes = await fetch(`${base}/api/accounts/${accId}/spam-acl`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        allowlist: ['trusted@partner.ch'],
+        blocklist: ['spammer@junk.biz'],
+        syncSpamAcl: false,
+      }),
+    });
+    assert.equal(aclUpdateRes.status, 200);
+
+    const statusAfter = (await (
+      await fetch(`${base}/api/accounts/${accId}/cloudron-status`, {
+        headers: { Cookie: cookie },
+      })
+    ).json()) as {
+      syncSpamAcl: boolean;
+      allowlist: string[];
+      blocklist: string[];
+    };
+    assert.equal(statusAfter.syncSpamAcl, false);
+    assert.deepEqual(statusAfter.allowlist, ['trusted@partner.ch']);
+    assert.deepEqual(statusAfter.blocklist, ['spammer@junk.biz']);
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    clearBridgeTokenCache();
+    await imapWorker.stop();
+    server.closeAllConnections?.();
+    server.close();
+    mockBridge.close();
+    await db.close();
+  }
+});
+
+test('CLOUDRON_OIDC_DISCOVERY_URL-only setup and id_token claims work completely passwordless without userinfo_endpoint', async () => {
+  await resetDbForTests();
+  clearBridgeTokenCache();
+  const db = await getDb();
+  await runMigrations(db);
+
+  const jwtHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const jwtPayload = Buffer.from(
+    JSON.stringify({
+      sub: 'uid-elena-99',
+      preferred_username: 'elena',
+      name: 'Elena Zürich',
+      email: 'elena@zurich.ch',
+    })
+  ).toString('base64url');
+  const fakeIdToken = `${jwtHeader}.${jwtPayload}.sig`;
+
+  const mockServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    const addr = mockServer.address();
+    const origin = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+    if (url === '/openid/.well-known/openid-configuration') {
+      // Deliberately omit userinfo_endpoint to verify id_token claims path
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          issuer: `${origin}/openid`,
+          authorization_endpoint: `${origin}/openid/auth`,
+          token_endpoint: `${origin}/openid/token`,
+          scopes_supported: ['openid', 'profile', 'email', 'offline_access'],
+        })
+      );
+      return;
+    }
+
+    if (url === '/openid/token' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      const grantType = params.get('grant_type');
+      if (grantType === 'authorization_code') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'elena-access-tok',
+            refresh_token: 'elena-refresh-tok',
+            expires_in: 3600,
+            id_token: fakeIdToken,
+          })
+        );
+        return;
+      }
+      if (grantType === 'urn:ietf:params:oauth:grant-type:token-exchange') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'elena-bridge-tok', expires_in: 600 }));
+        return;
+      }
+    }
+
+    if (url === '/user/mailboxes' && req.method === 'GET') {
+      assert.equal(req.headers.authorization, 'Bearer elena-bridge-tok');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          mailboxes: [
+            { name: 'elena', domain: 'zurich.ch', aliases: [] },
+            { name: 'info', domain: 'zurich.ch', aliases: [{ name: 'kontakt', domain: 'zurich.ch' }] },
+          ],
+        })
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockAddr = mockServer.address();
+  assert.ok(mockAddr && typeof mockAddr === 'object');
+  const origin = `http://127.0.0.1:${mockAddr.port}`;
+
+  const prevEnv = {
+    CLOUDRON_OIDC_ISSUER: process.env.CLOUDRON_OIDC_ISSUER,
+    CLOUDRON_OIDC_DISCOVERY_URL: process.env.CLOUDRON_OIDC_DISCOVERY_URL,
+    CLOUDRON_OIDC_CLIENT_ID: process.env.CLOUDRON_OIDC_CLIENT_ID,
+    CLOUDRON_OIDC_CLIENT_SECRET: process.env.CLOUDRON_OIDC_CLIENT_SECRET,
+    CLOUDRON_APP_BRIDGE_ORIGIN: process.env.CLOUDRON_APP_BRIDGE_ORIGIN,
+    CLOUDRON_EMAIL_IMAP_SERVER: process.env.CLOUDRON_EMAIL_IMAP_SERVER,
+    CLOUDRON_EMAIL_IMAP_PORT: process.env.CLOUDRON_EMAIL_IMAP_PORT,
+  };
+  const prevOidcCfg = { ...config.cloudron.oidc };
+  const prevBridgeCfg = { ...config.cloudron.appBridge };
+  const prevEmailCfg = { ...config.cloudron.email };
+
+  delete process.env.CLOUDRON_OIDC_ISSUER;
+  process.env.CLOUDRON_OIDC_DISCOVERY_URL = `${origin}/openid/.well-known/openid-configuration`;
+  process.env.CLOUDRON_OIDC_CLIENT_ID = 'elena-client';
+  process.env.CLOUDRON_OIDC_CLIENT_SECRET = 'elena-secret';
+  process.env.CLOUDRON_APP_BRIDGE_ORIGIN = origin;
+  process.env.CLOUDRON_EMAIL_IMAP_SERVER = '127.0.0.1';
+  process.env.CLOUDRON_EMAIL_IMAP_PORT = '1';
+
+  config.cloudron.oidc.enabled = true;
+  config.cloudron.oidc.issuer = '';
+  config.cloudron.oidc.discoveryUrl = `${origin}/openid/.well-known/openid-configuration`;
+  config.cloudron.oidc.clientId = 'elena-client';
+  config.cloudron.oidc.clientSecret = 'elena-secret';
+  config.cloudron.appBridge.enabled = true;
+  config.cloudron.appBridge.origin = origin;
+  config.cloudron.email.enabled = true;
+  config.cloudron.email.imapHost = '127.0.0.1';
+  config.cloudron.email.imapPort = 1;
+  config.cloudron.email.imapSecure = false;
+
+  const imapWorker = new ImapSyncWorker(db);
+  const app = createApp(db, imapWorker, new BubbleUpWorker(db));
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${base}/api/auth/oidc/login`, { redirect: 'manual' });
+    assert.equal(loginRes.status, 302);
+    const authUrl = new URL(loginRes.headers.get('location') || '');
+    const state = authUrl.searchParams.get('state') || '';
+    const oidcStateCookie =
+      loginRes.headers.getSetCookie?.().find((c) => c.startsWith('hoi_oidc_state='))?.split(';')[0] ||
+      '';
+
+    const cbRes = await fetch(
+      `${base}/api/auth/oidc/callback?code=c1&state=${encodeURIComponent(state)}`,
+      { headers: { Cookie: oidcStateCookie }, redirect: 'manual' }
+    );
+    assert.equal(cbRes.status, 302);
+    const sessionCookie =
+      cbRes.headers.getSetCookie?.().find((c) => c.startsWith('hoi_session='))?.split(';')[0] || '';
+
+    const me = (await (
+      await fetch(`${base}/api/auth/me`, { headers: { Cookie: sessionCookie } })
+    ).json()) as {
+      user: { email: string; display_name: string };
+      accounts: Array<{ email_address: string; auth_mode: string }>;
+      cloudron: { bridgeActive: boolean; oidcEnabled: boolean };
+    };
+    assert.equal(me.user.email, 'elena@zurich.ch');
+    assert.equal(me.user.display_name, 'Elena Zürich');
+    assert.equal(me.cloudron.oidcEnabled, true);
+    assert.equal(me.cloudron.bridgeActive, true);
+    assert.equal(me.accounts.length, 2);
+    assert.ok(me.accounts.every((a) => a.auth_mode === 'cloudron_oidc'));
+  } finally {
+    Object.assign(config.cloudron.oidc, prevOidcCfg);
+    Object.assign(config.cloudron.appBridge, prevBridgeCfg);
+    Object.assign(config.cloudron.email, prevEmailCfg);
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    clearBridgeTokenCache();
+    closeAllRealtimeConnections();
+    await imapWorker.stop();
+    server.closeAllConnections?.();
+    server.close();
+    mockServer.closeAllConnections?.();
+    mockServer.close();
+    await db.close();
+  }
+});
+
+
 
 
 

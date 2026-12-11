@@ -5,14 +5,15 @@ import {
   BookOpen,
   Calendar,
   Clock,
+  Columns2,
   FileText,
   Globe,
+  Hourglass,
   Inbox,
   Keyboard,
   Layers,
   LogOut,
   Menu,
-  Moon,
   PenSquare,
   Receipt,
   Scissors,
@@ -20,12 +21,12 @@ import {
   Send,
   Settings,
   ShieldCheck,
-  Sun,
   Users,
   VolumeX,
 } from 'lucide-react';
-import type { Summary, User, ViewMode } from '../types';
-import { strings } from '../i18n';
+import type { LayoutMode, Summary, ThemeId, User, ViewMode } from '../types';
+import { strings, THEME_META } from '../i18n';
+import { HoiLogo } from './HoiBrand';
 
 interface TopNavProps {
   user: User;
@@ -33,12 +34,15 @@ interface TopNavProps {
   view: ViewMode;
   searchQuery: string;
   demoMode: boolean;
+  layoutMode: LayoutMode;
   showLogout?: boolean;
   onSelectView: (v: ViewMode) => void;
   onOpenPalette: () => void;
   onClearSearch: () => void;
   onCompose: () => void;
   onToggleTheme: () => void;
+  onSetTheme: (theme: ThemeId) => void;
+  onToggleLayout: () => void;
   onToggleLocale: () => void;
   onOpenShortcuts: () => void;
   onLogout?: () => void;
@@ -51,12 +55,14 @@ export const TopNav: React.FC<TopNavProps> = ({
   view,
   searchQuery,
   demoMode,
+  layoutMode,
   showLogout,
   onSelectView,
   onOpenPalette,
   onClearSearch,
   onCompose,
-  onToggleTheme,
+  onSetTheme,
+  onToggleLayout,
   onToggleLocale,
   onOpenShortcuts,
   onLogout,
@@ -70,8 +76,15 @@ export const TopNav: React.FC<TopNavProps> = ({
     const close = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
     document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   const go = (v: ViewMode) => {
@@ -90,7 +103,7 @@ export const TopNav: React.FC<TopNavProps> = ({
             onClick={() => onSelectView('imbox')}
             title="HOI Imbox"
           >
-            <span className="hoi-logo-mark">HOI</span>
+            <HoiLogo size={30} showWordmark />
           </button>
 
           <button
@@ -264,6 +277,20 @@ export const TopNav: React.FC<TopNavProps> = ({
                     </span>
                     <kbd>7</kbd>
                   </button>
+                  <button
+                    id="menu-waiting-on"
+                    type="button"
+                    className={`launcher-item ${view === 'waiting_on' ? 'active' : ''}`}
+                    onClick={() => go('waiting_on')}
+                  >
+                    <span className="launcher-item-left">
+                      <Hourglass size={14} /> {t.waitingOn}
+                      {summary.waitingOnCount > 0 && (
+                        <span className="pill-count">{summary.waitingOnCount}</span>
+                      )}
+                    </span>
+                    <kbd>8</kbd>
+                  </button>
                 </div>
 
                 <div className="launcher-sep" />
@@ -399,18 +426,42 @@ export const TopNav: React.FC<TopNavProps> = ({
 
                 <div className="launcher-sep" />
 
+                <div className="theme-swatch-strip" style={{ padding: '4px 6px 8px' }}>
+                  {THEME_META.map((m) => (
+                    <button
+                      key={m.id}
+                      id={`theme-swatch-${m.id}`}
+                      type="button"
+                      className={`theme-swatch-btn ${user.theme === m.id ? 'active' : ''}`}
+                      onClick={() => onSetTheme(m.id)}
+                      title={user.locale === 'de' ? m.labelDe : m.labelEn}
+                    >
+                      <span
+                        className="theme-swatch-dot"
+                        style={{
+                          background: m.swatchBg,
+                          ['--swatch-accent' as string]: m.swatchAccent,
+                        }}
+                      />
+                      <span>{user.locale === 'de' ? m.labelDe : m.labelEn}</span>
+                    </button>
+                  ))}
+                </div>
+
                 <div className="launcher-footer">
                   <button
-                    id="btn-toggle-theme"
+                    id="btn-toggle-layout"
                     type="button"
                     className="btn btn-xs btn-ghost"
                     onClick={() => {
                       setMenuOpen(false);
-                      onToggleTheme();
+                      onToggleLayout();
                     }}
+                    title="Split / Reading Desk (V)"
                   >
-                    {user.theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
-                    {user.theme === 'dark' ? 'Hell' : 'Dunkel'}
+                    <Columns2 size={13} />
+                    <span>{layoutMode === 'split' ? t.splitMode : t.deskMode}</span>
+                    <kbd>V</kbd>
                   </button>
 
                   <button
@@ -440,7 +491,7 @@ export const TopNav: React.FC<TopNavProps> = ({
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
-                      title="Abmelden"
+                      title={user.locale === 'de' ? 'Ausloggen' : 'Sign out'}
                       onClick={() => {
                         setMenuOpen(false);
                         onLogout();

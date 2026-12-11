@@ -13,6 +13,38 @@ export interface SanitizeResult {
   textSnippet: string;
   spyPixelsBlocked: BlockedPixel[];
   hasRemoteImages: boolean;
+  unsubscribeUrl: string | null;
+  unsubscribeMailto: string | null;
+}
+
+const UNSUBSCRIBE_MATCH_RE =
+  /\b(unsubscribe|abbestellen|abmelden|opt[-_]?out|manage[-_\s]?preferences|benachrichtigungen\s*verwalten|email[-_\s]?preferences)\b/i;
+
+export function extractUnsubscribeFromHtml(rawHtml: string): {
+  unsubscribeUrl: string | null;
+  unsubscribeMailto: string | null;
+} {
+  let unsubscribeUrl: string | null = null;
+  let unsubscribeMailto: string | null = null;
+  if (!rawHtml) return { unsubscribeUrl, unsubscribeMailto };
+
+  const anchorRe = /<a\b[^>]*\bhref\s*=\s*(['"])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = anchorRe.exec(rawHtml)) !== null) {
+    const rawHref = (m[2] || '').trim().replace(/&amp;/gi, '&');
+    const labelText = (m[3] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const isMatch = UNSUBSCRIBE_MATCH_RE.test(labelText) || UNSUBSCRIBE_MATCH_RE.test(rawHref);
+    if (!isMatch) continue;
+
+    if (!unsubscribeUrl && /^https?:\/\/[^\s<>"]+$/i.test(rawHref)) {
+      unsubscribeUrl = rawHref;
+    } else if (!unsubscribeMailto && /^mailto:[^\s<>"]+$/i.test(rawHref)) {
+      unsubscribeMailto = rawHref;
+    }
+    if (unsubscribeUrl && unsubscribeMailto) break;
+  }
+
+  return { unsubscribeUrl, unsubscribeMailto };
 }
 
 /**
@@ -329,10 +361,14 @@ export function sanitizeEmailHtml(
     },
   });
 
+  const unsub = extractUnsubscribeFromHtml(cleaned);
+
   return {
     html: cleaned,
     textSnippet: stripHtmlToSnippet(cleaned || fallbackText),
     spyPixelsBlocked,
     hasRemoteImages,
+    unsubscribeUrl: unsub.unsubscribeUrl,
+    unsubscribeMailto: unsub.unsubscribeMailto,
   };
 }

@@ -13,5 +13,5 @@
 - **RFC 5545 `.ics`-Export & 1-Klick-Import** von Kalendereinladungen direkt aus E-Mails.
 
 ### Cloudron-Integration
-- **Cloudron OIDC (SSO mit PKCE)**: Nahtlose Anmeldung mit deinem Cloudron-Benutzerkonto inkl. 2FA.
-- **Cloudron `email`-Addon**: Jeder angemeldete Benutzer verbindet seine in Cloudron zugeteilten persönlichen und Gruppen-Postfächer über den internen Cloudron-Mailserver (AES-256-GCM verschlüsselt gespeichert).
+- **Cloudron OIDC (SSO mit PKCE & `offline_access`)**: Nahtlose Anmeldung mit deinem Cloudron-Benutzerkonto inkl. 2FA.
+- **100 % passwortlos (`email` + `scim` + App Bridge)**: Alle dir in Cloudron zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase werden automatisch erkannt und per OIDC Token Exchange (`urn:cloudron:mail`) ohne Passwort für IMAP (`IDLE`), SMTP & ManageSieve (Abwesenheit, Sieve-Filter, Weiterleitung, Quota & Spam-Listen) verbunden.

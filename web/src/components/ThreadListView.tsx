@@ -3,22 +3,41 @@ import {
   Award,
   BellRing,
   BookOpen,
+  Calendar,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Columns2,
   Eye,
   FileText,
   GitMerge,
+  Hourglass,
   Layers,
   ListChecks,
+  MailMinus,
   Paperclip,
   Play,
   Receipt,
+  Search,
+  Send,
   ShieldCheck,
+  Sparkles,
   StickyNote,
+  UserRound,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { AttachmentItem, Summary, ThreadSummary, ViewMode } from '../types';
+import type {
+  AttachmentItem,
+  CalendarEvent,
+  LayoutMode,
+  MailAccount,
+  Summary,
+  ThreadSummary,
+  ViewMode,
+} from '../types';
+import { api } from '../api';
 import {
   estimateReadingMinutes,
   formatRelativeTime,
@@ -27,13 +46,23 @@ import {
   strings,
 } from '../i18n';
 
+function localTodayKey(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 interface ThreadListViewProps {
   view: ViewMode;
   threads: ThreadSummary[];
   summary: Summary;
+  accounts?: MailAccount[];
+  activeAccountId?: string;
   locale: Locale;
   isDark: boolean;
   searchQuery: string;
+  activeSplitThreadId?: string | null;
+  layoutMode?: LayoutMode;
   onOpenThread: (threadId: string) => void;
   onQuickPatch: (threadId: string, patch: Record<string, unknown>, toast?: string) => void;
   onBulkPatch: (threadIds: string[], patch: Record<string, unknown>, toast?: string) => void;
@@ -41,15 +70,24 @@ interface ThreadListViewProps {
   onPreviewFile: (file: AttachmentItem) => void;
   onLaunchFocusReply: () => void;
   onSelectView: (v: ViewMode) => void;
+  onToggleLayout?: () => void;
+  onOpenSenderDossier?: (senderId: string) => void;
+  onFollowUpThread?: (threadId: string) => void;
+  onUnsubscribeSuccess?: () => void;
+  onSearchImapArchive?: (query: string) => void;
 }
 
 export const ThreadListView: React.FC<ThreadListViewProps> = ({
   view,
   threads,
   summary,
+  accounts = [],
+  activeAccountId = 'all',
   locale,
   isDark,
   searchQuery,
+  activeSplitThreadId,
+  layoutMode = 'desk',
   onOpenThread,
   onQuickPatch,
   onBulkPatch,
@@ -57,11 +95,73 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
   onPreviewFile,
   onLaunchFocusReply,
   onSelectView,
+  onToggleLayout,
+  onOpenSenderDossier,
+  onFollowUpThread,
+  onUnsubscribeSuccess,
+  onSearchImapArchive,
 }) => {
   const t = strings[locale];
   const [focusedIndex, setFocusedIndex] = useState(-1);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [paperOnlyWithFiles, setPaperOnlyWithFiles] = useState(false);
+  const [bundleMode, setBundleMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hoi_bundle_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [expandedBundles, setExpandedBundles] = useState<Record<string, boolean>>({});
+  const [briefCollapsed, setBriefCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hoi_brief_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [todayEvents, setTodayEvents] = useState<CalendarEvent[]>([]);
+  const [unsubConfirmId, setUnsubConfirmId] = useState<string | null>(null);
+
+  const toggleBundleMode = () => {
+    setBundleMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('hoi_bundle_mode_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const toggleBriefCollapsed = () => {
+    setBriefCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('hoi_brief_collapsed_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (view !== 'imbox' || searchQuery) return;
+    let alive = true;
+    void api
+      .calendarOverview('day', localTodayKey())
+      .then((res) => {
+        if (alive) setTodayEvents(res.events || []);
+      })
+      .catch(() => {
+        if (alive) setTodayEvents([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [view, searchQuery]);
 
   const indexMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -72,9 +172,10 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
   useEffect(() => {
     setFocusedIndex(-1);
     setSelectedIds([]);
+    setUnsubConfirmId(null);
   }, [view, searchQuery]);
 
-  // Keyboard navigation in list views (j/k, Enter, x, e, l, s, t)
+  // Keyboard navigation in list views (j/k, Enter, x, e, l, s, t, w, i)
   useEffect(() => {
     const listModes: ViewMode[] = [
       'imbox',
@@ -82,6 +183,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
       'bubble_up',
       'reply_later',
       'set_aside',
+      'waiting_on',
       'everything',
       'sent',
       'ignored',
@@ -122,6 +224,24 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
         e.preventDefault();
         const th = threads[focusedIndex];
         onQuickPatch(th.id, { is_set_aside: !th.is_set_aside }, t.setAside);
+      } else if ((e.key === 'w' || e.key === 'W') && focusedIndex >= 0 && threads[focusedIndex]) {
+        e.preventDefault();
+        const th = threads[focusedIndex];
+        onQuickPatch(
+          th.id,
+          { is_waiting_on: !th.is_waiting_on },
+          th.is_waiting_on
+            ? locale === 'de'
+              ? 'Warten beendet'
+              : 'Cleared waiting status'
+            : t.waitingOn
+        );
+      } else if ((e.key === 'i' || e.key === 'I') && focusedIndex >= 0 && threads[focusedIndex]) {
+        const th = threads[focusedIndex];
+        if (th.sender_id && onOpenSenderDossier) {
+          e.preventDefault();
+          onOpenSenderDossier(th.sender_id);
+        }
       } else if ((e.key === 't' || e.key === 'T') && focusedIndex >= 0 && threads[focusedIndex]) {
         e.preventDefault();
         const th = threads[focusedIndex];
@@ -135,7 +255,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, threads, focusedIndex, onOpenThread, onQuickPatch, t]);
+  }, [view, threads, focusedIndex, locale, onOpenThread, onQuickPatch, onOpenSenderDossier, t]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -204,62 +324,145 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {blocked > 0 && (
-                        <span className="quiet-shield-link" title={t.spyPixelsBlocked(blocked)}>
-                          <ShieldCheck size={13} color="var(--sage)" /> {blocked}
-                        </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        {blocked > 0 && (
+                          <span className="quiet-shield-link" title={t.spyPixelsBlocked(blocked)}>
+                            <ShieldCheck size={13} color="var(--sage)" /> {blocked}
+                          </span>
+                        )}
+                        {(thread.latestMessage?.unsubscribe_url ||
+                          thread.latestMessage?.unsubscribe_mailto) && (
+                          <button
+                            type="button"
+                            className="unsub-pill"
+                            onClick={() =>
+                              setUnsubConfirmId((cur) => (cur === thread.id ? null : thread.id))
+                            }
+                          >
+                            <MailMinus size={12} /> {t.unsubscribe}
+                          </button>
+                        )}
+                        {!thread.is_seen && (
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            onClick={() => onQuickPatch(thread.id, { is_seen: true }, t.markSeen)}
+                          >
+                            <Check size={12} /> {t.markSeen}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {unsubConfirmId === thread.id &&
+                      (thread.latestMessage?.unsubscribe_url ||
+                        thread.latestMessage?.unsubscribe_mailto) && (
+                        <div
+                          style={{
+                            padding: '10px 18px',
+                            background: 'var(--bg-desk)',
+                            borderBottom: '1px solid var(--hairline)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            flexWrap: 'wrap',
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <span style={{ color: 'var(--ink-2)' }}>
+                            {locale === 'de'
+                              ? `Newsletter von ${thread.primary_sender_name || thread.primary_sender_email} abbestellen:`
+                              : `Unsubscribe from ${thread.primary_sender_name || thread.primary_sender_email}:`}
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <a
+                              href={
+                                thread.latestMessage?.unsubscribe_url ||
+                                thread.latestMessage?.unsubscribe_mailto ||
+                                '#'
+                              }
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="unsub-pill"
+                              onClick={() => setUnsubConfirmId(null)}
+                            >
+                              <MailMinus size={12} />{' '}
+                              {locale === 'de' ? 'Abmelde-Link öffnen' : 'Open unsubscribe link'}
+                            </a>
+                            {thread.sender_id && (
+                              <button
+                                type="button"
+                                className="btn btn-xs btn-clay"
+                                onClick={async () => {
+                                  await api.updateSender(thread.sender_id!, { status: 'blocked' });
+                                  setUnsubConfirmId(null);
+                                  onUnsubscribeSuccess?.();
+                                }}
+                              >
+                                {t.blockSender}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-ghost"
+                              onClick={() => setUnsubConfirmId(null)}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        </div>
                       )}
-                      {!thread.is_seen && (
+
+                    <div className="feed-card-body">
+                      <h2 className="feed-card-title" onClick={() => onOpenThread(thread.id)}>
+                        {thread.subject}
+                      </h2>
+                      <div
+                        className="feed-prose"
+                        data-clip-scope="1"
+                        data-thread-id={thread.id}
+                        data-message-id={thread.latestMessage?.id}
+                        data-sender-name={thread.primary_sender_name}
+                        data-sender-email={thread.primary_sender_email}
+                        data-thread-subject={thread.subject}
+                        dangerouslySetInnerHTML={{ __html: htmlBody }}
+                      />
+                    </div>
+
+                    <div className="feed-card-footer">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <button
                           type="button"
-                          className="btn btn-xs"
-                          onClick={() => onQuickPatch(thread.id, { is_seen: true }, t.markSeen)}
+                          className="btn btn-xs btn-ghost"
+                          onClick={() => onOpenThread(thread.id)}
                         >
-                          <Check size={12} /> {t.markSeen}
+                          {locale === 'de' ? 'Diskutieren & Notizen →' : 'Open thread & notes →'}
                         </button>
-                      )}
+                        {thread.sender_id && onOpenSenderDossier && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-ghost"
+                            onClick={() => onOpenSenderDossier(thread.sender_id!)}
+                          >
+                            <UserRound size={12} /> {t.senderDossier}
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-ghost"
+                        onClick={() =>
+                          onQuickPatch(
+                            thread.id,
+                            { is_set_aside: !thread.is_set_aside },
+                            t.setAside
+                          )
+                        }
+                      >
+                        <Layers size={13} /> {t.setAside}
+                      </button>
                     </div>
-                  </div>
-
-                  <div className="feed-card-body">
-                    <h2 className="feed-card-title" onClick={() => onOpenThread(thread.id)}>
-                      {thread.subject}
-                    </h2>
-                    <div
-                      className="feed-prose"
-                      data-clip-scope="1"
-                      data-thread-id={thread.id}
-                      data-message-id={thread.latestMessage?.id}
-                      data-sender-name={thread.primary_sender_name}
-                      data-sender-email={thread.primary_sender_email}
-                      data-thread-subject={thread.subject}
-                      dangerouslySetInnerHTML={{ __html: htmlBody }}
-                    />
-                  </div>
-
-                  <div className="feed-card-footer">
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-ghost"
-                      onClick={() => onOpenThread(thread.id)}
-                    >
-                      {locale === 'de' ? 'Diskutieren & Notizen →' : 'Open thread & notes →'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-ghost"
-                      onClick={() =>
-                        onQuickPatch(
-                          thread.id,
-                          { is_set_aside: !thread.is_set_aside },
-                          t.setAside
-                        )
-                      }
-                    >
-                      <Layers size={13} /> {t.setAside}
-                    </button>
-                  </div>
                 </article>
               );
             })}
@@ -296,21 +499,41 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             <p className="page-subtitle">{t.paperTrailSubtitle}</p>
           </div>
 
-          <div className="hoi-nav-tabs">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="hoi-nav-tabs">
+              <button
+                type="button"
+                className={`nav-tab ${!paperOnlyWithFiles ? 'active' : ''}`}
+                onClick={() => setPaperOnlyWithFiles(false)}
+              >
+                {locale === 'de' ? 'Alle' : 'All'}
+              </button>
+              <button
+                type="button"
+                className={`nav-tab ${paperOnlyWithFiles ? 'active' : ''}`}
+                onClick={() => setPaperOnlyWithFiles(true)}
+              >
+                {locale === 'de' ? 'Mit Beleg-PDF' : 'With PDF'}
+              </button>
+            </div>
             <button
               type="button"
-              className={`nav-tab ${!paperOnlyWithFiles ? 'active' : ''}`}
-              onClick={() => setPaperOnlyWithFiles(false)}
+              id="btn-paper-bundle"
+              className={`assist-chip ${bundleMode ? 'active' : ''}`}
+              onClick={toggleBundleMode}
             >
-              Alle
+              <Layers size={13} /> {t.bundleSenders}
             </button>
-            <button
-              type="button"
-              className={`nav-tab ${paperOnlyWithFiles ? 'active' : ''}`}
-              onClick={() => setPaperOnlyWithFiles(true)}
-            >
-              Mit Beleg-PDF
-            </button>
+            {onToggleLayout && (
+              <button
+                type="button"
+                className={`assist-chip ${layoutMode === 'split' ? 'active' : ''}`}
+                onClick={onToggleLayout}
+                title="Split / Reading Desk (V)"
+              >
+                <Columns2 size={13} /> {layoutMode === 'split' ? t.splitMode : t.deskMode}
+              </button>
+            )}
           </div>
         </div>
 
@@ -318,6 +541,131 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
           <div className="empty-state">
             <Receipt size={36} color="var(--ink-3)" />
             <h2>{t.noThreads}</h2>
+          </div>
+        ) : bundleMode ? (
+          <div className="sheet">
+            {Array.from(
+              filtered
+                .reduce((map, th) => {
+                  const key = (th.primary_sender_email || th.id).toLowerCase();
+                  const arr = map.get(key) || [];
+                  arr.push(th);
+                  map.set(key, arr);
+                  return map;
+                }, new Map<string, ThreadSummary[]>())
+                .entries()
+            ).map(([senderKey, group]) => {
+              const renderPaperItem = (thread: ThreadSummary) => (
+                <div
+                  key={thread.id}
+                  className="paper-row"
+                  onClick={() => onOpenThread(thread.id)}
+                >
+                  <div className="paper-left">
+                    <span className="paper-date">
+                      {new Date(thread.last_message_at).toLocaleDateString(
+                        locale === 'de' ? 'de-DE' : 'en-US',
+                        { day: '2-digit', month: 'short' }
+                      )}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 14 }}>
+                        {thread.primary_sender_name || thread.primary_sender_email}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 13.5,
+                          color: 'var(--ink-2)',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {thread.subject}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="paper-chips" onClick={(e) => e.stopPropagation()}>
+                    {(thread.attachments || []).map((att) => (
+                      <button
+                        key={att.id}
+                        type="button"
+                        className="att-chip"
+                        onClick={() => onPreviewFile(att)}
+                        title={`${att.filename} ansehen`}
+                      >
+                        <FileText size={12} />
+                        <span>{att.filename}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+
+              if (group.length < 2) {
+                return group.map(renderPaperItem);
+              }
+
+              const bundleKey = `paper:${senderKey}`;
+              const isExpanded = Boolean(expandedBundles[bundleKey]);
+              const latest = group[0];
+              const stamp = getMonogramPalette(latest.primary_sender_email, isDark);
+              const initials = (latest.primary_sender_name || latest.primary_sender_email || '?')
+                .slice(0, 2)
+                .toUpperCase();
+
+              return (
+                <div key={bundleKey} className="bundle-row">
+                  <div
+                    className="bundle-row-head"
+                    onClick={() =>
+                      setExpandedBundles((prev) => ({ ...prev, [bundleKey]: !prev[bundleKey] }))
+                    }
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                      <div
+                        className="avatar"
+                        style={{
+                          backgroundColor: stamp.bg,
+                          color: stamp.fg,
+                          borderColor: stamp.border,
+                        }}
+                      >
+                        {initials}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: 14, fontWeight: 600 }}>
+                            {latest.primary_sender_name || latest.primary_sender_email}
+                          </span>
+                          <span className="bundle-stack-badge">
+                            <Layers size={11} /> {group.length}{' '}
+                            {locale === 'de' ? 'Belege' : 'receipts'}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            color: 'var(--ink-2)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {latest.subject}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="thread-time">
+                      {formatRelativeTime(latest.last_message_at, locale)}
+                    </span>
+                  </div>
+                  {isExpanded && <div className="bundle-children">{group.map(renderPaperItem)}</div>}
+                </div>
+              );
+            })}
           </div>
         ) : (
           Array.from(grouped.entries()).map(([monthLabel, monthThreads]) => (
@@ -498,12 +846,14 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     const stepsTotal = thread.steps_total || 0;
     const stepsDone = thread.steps_done || 0;
 
+    const isActiveSplit = activeSplitThreadId === thread.id;
+
     return (
       <div
         key={thread.id}
         className={`thread-row ${thread.is_seen ? 'seen' : 'unseen'} ${
           thread.is_golden ? 'golden' : ''
-        } ${isFocused ? 'focused' : ''} ${isSelected ? 'selected' : ''}`}
+        } ${isFocused ? 'focused' : ''} ${isSelected || isActiveSplit ? 'selected' : ''}`}
         onClick={() => onOpenThread(thread.id)}
       >
         {!thread.is_seen && <span className="unseen-dot" aria-hidden="true" />}
@@ -543,6 +893,11 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
               <span className="thread-count-pill">({thread.message_count})</span>
             )}
             <span className="thread-markers">
+              {accounts.length > 1 && activeAccountId === 'all' && thread.mailbox_email && (
+                <span className="mailbox-chip-pill" title={thread.mailbox_email}>
+                  {thread.mailbox_email}
+                </span>
+              )}
               {stepsTotal > 0 && (
                 <span
                   className={`steps-pill ${stepsDone === stepsTotal ? 'all-done' : ''}`}
@@ -553,13 +908,16 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                 </span>
               )}
               {thread.bubbled_up && (
-                <span className="marker-dot bubbled" title={t.bubbledUpBadge} />
+                <span className="status-micro-pill bubbled">{t.bubbledUpBadge}</span>
               )}
               {thread.is_reply_later && (
-                <span className="marker-dot reply-later" title={t.replyLater} />
+                <span className="status-micro-pill reply-later">{t.replyLater}</span>
               )}
               {thread.is_set_aside && (
-                <span className="marker-dot set-aside" title={t.setAside} />
+                <span className="status-micro-pill set-aside">{t.setAside}</span>
+              )}
+              {thread.is_waiting_on && (
+                <span className="status-micro-pill waiting-on">{t.waitingOn}</span>
               )}
               {thread.has_attachments && <Paperclip size={12} />}
               {(thread.note_count || 0) > 0 && <StickyNote size={12} color="var(--stamp)" />}
@@ -578,9 +936,71 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
         </div>
 
         <div className="thread-right" onClick={(e) => e.stopPropagation()}>
-          <span className="thread-time">{formatRelativeTime(thread.last_message_at, locale)}</span>
+          {view === 'waiting_on' ? (
+            <span className="waiting-since-pill">
+              <Hourglass size={11} />
+              {formatRelativeTime(thread.waiting_since || thread.last_message_at, locale)}
+            </span>
+          ) : (
+            <span className="thread-time">{formatRelativeTime(thread.last_message_at, locale)}</span>
+          )}
+
+          {view === 'waiting_on' && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              {onFollowUpThread && (
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => onFollowUpThread(thread.id)}
+                >
+                  <Send size={11} /> {locale === 'de' ? 'Nachfassen' : 'Follow up'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() =>
+                  onQuickPatch(
+                    thread.id,
+                    { is_waiting_on: false },
+                    locale === 'de' ? 'Antwort als erhalten markiert' : 'Marked reply received'
+                  )
+                }
+              >
+                <Check size={12} /> {locale === 'de' ? 'Erledigt' : 'Done'}
+              </button>
+            </div>
+          )}
 
           <div className="thread-hover-actions">
+            {thread.sender_id && onOpenSenderDossier && (
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost"
+                title={`${t.senderDossier} (I)`}
+                onClick={() => onOpenSenderDossier(thread.sender_id!)}
+              >
+                <UserRound size={14} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-icon btn-ghost"
+              title={`${t.waitingOn} (W)`}
+              onClick={() =>
+                onQuickPatch(
+                  thread.id,
+                  { is_waiting_on: !thread.is_waiting_on },
+                  thread.is_waiting_on
+                    ? locale === 'de'
+                      ? 'Warten beendet'
+                      : 'Cleared waiting status'
+                    : t.waitingOn
+                )
+              }
+            >
+              <Hourglass size={14} color={thread.is_waiting_on ? 'var(--accent)' : undefined} />
+            </button>
             <button
               type="button"
               className="btn btn-icon btn-ghost"
@@ -657,33 +1077,232 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     );
   };
 
+  const renderBundledList = (list: ThreadSummary[]) => {
+    const groups = new Map<string, ThreadSummary[]>();
+    for (const th of list) {
+      const key = (th.primary_sender_email || th.id).toLowerCase();
+      const arr = groups.get(key) || [];
+      arr.push(th);
+      groups.set(key, arr);
+    }
+
+    return Array.from(groups.entries()).map(([senderKey, group]) => {
+      const shouldBundle =
+        group.length >= 2 && (bundleMode || group.some((g) => Boolean(g.sender_bundled)));
+      if (!shouldBundle) {
+        return group.map(renderRow);
+      }
+
+      const bundleKey = `${view}:${senderKey}`;
+      const isExpanded = Boolean(expandedBundles[bundleKey]);
+      const latest = group[0];
+      const hasUnseen = group.some((g) => !g.is_seen);
+      const stamp = getMonogramPalette(latest.primary_sender_email, isDark);
+      const initials = (latest.primary_sender_name || latest.primary_sender_email || '?')
+        .slice(0, 2)
+        .toUpperCase();
+
+      return (
+        <div key={bundleKey} className="bundle-row">
+          <div
+            className="bundle-row-head"
+            onClick={() =>
+              setExpandedBundles((prev) => ({ ...prev, [bundleKey]: !prev[bundleKey] }))
+            }
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              <div
+                className="avatar"
+                style={{
+                  backgroundColor: stamp.bg,
+                  color: stamp.fg,
+                  borderColor: stamp.border,
+                }}
+              >
+                {initials}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      fontSize: 14,
+                      fontWeight: hasUnseen ? 700 : 600,
+                      color: 'var(--ink-1)',
+                    }}
+                  >
+                    {latest.primary_sender_name || latest.primary_sender_email}
+                  </span>
+                  <span className="bundle-stack-badge">
+                    <Layers size={11} /> {group.length} {locale === 'de' ? 'Mails' : 'emails'}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 13,
+                    color: 'var(--ink-2)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {latest.subject}
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="thread-time">
+                {formatRelativeTime(latest.last_message_at, locale)}
+              </span>
+              {hasUnseen && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() =>
+                    onBulkPatch(
+                      group.filter((g) => !g.is_seen).map((g) => g.id),
+                      { is_seen: true },
+                      t.markSeen
+                    )
+                  }
+                >
+                  <Check size={12} /> {locale === 'de' ? 'Alle gesehen' : 'Mark all seen'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {isExpanded && <div className="bundle-children">{group.map(renderRow)}</div>}
+        </div>
+      );
+    });
+  };
+
   // =========================================================================
-  // IMBOX (Bubbled Up Stage + New For You + Horizon Divider + Previously Seen)
+  // IMBOX (Morning Briefing + Bubbled Up Stage + New For You + Previously Seen)
   // =========================================================================
   if (view === 'imbox' && !searchQuery) {
     const bubbledThreads = threads.filter((x) => x.bubbled_up);
     const newThreads = threads.filter((x) => !x.is_seen && !x.bubbled_up);
     const seenThreads = threads.filter((x) => x.is_seen && !x.bubbled_up);
 
+    const dateLabel = new Date().toLocaleDateString(locale === 'de' ? 'de-DE' : 'en-US', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    });
+    const nextEvent = todayEvents[0] || null;
+    const nextEventText = nextEvent
+      ? nextEvent.all_day
+        ? nextEvent.title
+        : `${new Date(nextEvent.start_at).toLocaleTimeString(locale === 'de' ? 'de-DE' : 'en-US', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })} · ${nextEvent.title}`
+      : locale === 'de'
+      ? 'Keine weiteren Termine heute'
+      : 'Clear calendar today';
+
     return (
       <div>
+        {briefCollapsed ? (
+          <div style={{ marginBottom: 12 }}>
+            <button
+              type="button"
+              className="morning-brief-collapsed"
+              onClick={toggleBriefCollapsed}
+            >
+              <Sparkles size={12} /> {dateLabel} ·{' '}
+              {locale === 'de' ? 'Briefing einblenden' : 'Show briefing'}
+            </button>
+          </div>
+        ) : (
+          <div id="morning-briefing" className="morning-masthead">
+            <div className="morning-masthead-left">
+              <span className="morning-dateline">{dateLabel}</span>
+              {summary.screenerPending > 0 && (
+                <button
+                  type="button"
+                  className="morning-chip stamp"
+                  onClick={() => onSelectView('screener')}
+                >
+                  <ShieldCheck size={12} /> {summary.screenerPending}{' '}
+                  {locale === 'de' ? 'im Screener' : 'in Screener'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="morning-chip"
+                onClick={() => onSelectView('calendar')}
+              >
+                <Calendar size={12} /> {nextEventText}
+              </button>
+              {summary.waitingOnCount > 0 && (
+                <button
+                  type="button"
+                  className="morning-chip"
+                  onClick={() => onSelectView('waiting_on')}
+                >
+                  <Hourglass size={12} /> {summary.waitingOnCount}{' '}
+                  {locale === 'de' ? 'offene Antworten' : 'awaiting reply'}
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              onClick={toggleBriefCollapsed}
+              title={locale === 'de' ? 'Briefing ausblenden' : 'Collapse briefing'}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
+
         <div className="imbox-top-bar">
           <span className="section-label">
             {t.newForYou}
             <span className="count">{newThreads.length}</span>
           </span>
 
-          {summary.spyPixelsBlockedTotal > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="quiet-shield-link"
-              onClick={() => onSelectView('settings')}
-              title="Datenschutz & Spy-Pixel-Blocker"
+              id="btn-imbox-bundle"
+              className={`assist-chip ${bundleMode ? 'active' : ''}`}
+              onClick={toggleBundleMode}
             >
-              <ShieldCheck size={13} color="var(--sage)" />
-              {t.spyPixelsBlocked(summary.spyPixelsBlockedTotal)}
+              <Layers size={13} /> {t.bundleSenders}
             </button>
-          )}
+
+            {onToggleLayout && (
+              <button
+                type="button"
+                id="btn-imbox-layout"
+                className={`assist-chip ${layoutMode === 'split' ? 'active' : ''}`}
+                onClick={onToggleLayout}
+                title="Split / Reading Desk (V)"
+              >
+                <Columns2 size={13} /> {layoutMode === 'split' ? t.splitMode : t.deskMode}
+              </button>
+            )}
+
+            {summary.spyPixelsBlockedTotal > 0 && (
+              <button
+                type="button"
+                className="quiet-shield-link"
+                onClick={() => onSelectView('settings')}
+                title="Datenschutz & Spy-Pixel-Blocker"
+              >
+                <ShieldCheck size={13} color="var(--sage)" />
+                {t.spyPixelsBlocked(summary.spyPixelsBlockedTotal)}
+              </button>
+            )}
+          </div>
         </div>
 
         {bubbledThreads.length > 0 && (
@@ -711,7 +1330,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                     onQuickPatch(th.id, { bubbled_up: false, is_seen: true }, t.markSeen);
                   }}
                 >
-                  <Check size={12} /> Erledigt
+                  <Check size={12} /> {locale === 'de' ? 'Erledigt' : 'Done'}
                 </button>
               </div>
             ))}
@@ -719,7 +1338,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
         )}
 
         {newThreads.length > 0 ? (
-          <section className="sheet">{newThreads.map(renderRow)}</section>
+          <section className="sheet">{renderBundledList(newThreads)}</section>
         ) : (
           <div className="imbox-caught-up">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -739,7 +1358,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             <div className="horizon-divider">
               <span>{t.previouslySeen}</span>
             </div>
-            <section className="sheet">{seenThreads.map(renderRow)}</section>
+            <section className="sheet">{renderBundledList(seenThreads)}</section>
           </>
         )}
 
@@ -774,11 +1393,12 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
   }
 
   // =========================================================================
-  // OTHER LIST VIEWS (Reply Later, Set Aside, Everything, Sent, Ignored, Search)
+  // OTHER LIST VIEWS (Reply Later, Set Aside, Waiting On, Everything, Sent, Ignored)
   // =========================================================================
   const headerMeta: Record<string, { title: string; subtitle: string }> = {
     reply_later: { title: t.replyLater, subtitle: t.replyLaterSubtitle },
     set_aside: { title: t.setAside, subtitle: t.setAsideSubtitle },
+    waiting_on: { title: t.waitingOn, subtitle: t.waitingOnSubtitle },
     everything: {
       title: t.everything,
       subtitle:
@@ -808,20 +1428,60 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
           <p className="page-subtitle">{meta.subtitle}</p>
         </div>
 
-        {view === 'reply_later' && threads.length > 0 && (
-          <button type="button" className="btn btn-clay btn-sm" onClick={onLaunchFocusReply}>
-            <Play size={13} /> {t.focusAndReply}
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {searchQuery.trim() && onSearchImapArchive && (
+            <button
+              type="button"
+              className="assist-chip"
+              onClick={() => onSearchImapArchive(searchQuery.trim())}
+            >
+              <Search size={13} />{' '}
+              {locale === 'de' ? 'Im IMAP-Serverarchiv suchen' : 'Search IMAP archive'}
+            </button>
+          )}
+          {onToggleLayout && (
+            <button
+              type="button"
+              className={`assist-chip ${layoutMode === 'split' ? 'active' : ''}`}
+              onClick={onToggleLayout}
+              title="Split / Reading Desk (V)"
+            >
+              <Columns2 size={13} /> {layoutMode === 'split' ? t.splitMode : t.deskMode}
+            </button>
+          )}
+          {view === 'reply_later' && threads.length > 0 && (
+            <button type="button" className="btn btn-clay btn-sm" onClick={onLaunchFocusReply}>
+              <Play size={13} /> {t.focusAndReply}
+            </button>
+          )}
+        </div>
       </div>
 
       {threads.length === 0 ? (
         <div className="empty-state">
           <h2>{t.noThreads}</h2>
           <p>{meta.subtitle}</p>
+          {searchQuery.trim() && onSearchImapArchive && (
+            <div style={{ marginTop: 14 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onSearchImapArchive(searchQuery.trim())}
+              >
+                <Search size={13} />{' '}
+                {locale === 'de'
+                  ? `„${searchQuery.trim()}“ direkt auf dem IMAP-Server suchen`
+                  : `Search "${searchQuery.trim()}" on IMAP server`}
+              </button>
+            </div>
+          )}
         </div>
       ) : (
-        <section className="sheet">{threads.map(renderRow)}</section>
+        <section className="sheet">
+          {view === 'everything' || view === 'sent'
+            ? renderBundledList(threads)
+            : threads.map(renderRow)}
+        </section>
       )}
 
       {selectedIds.length > 0 && (

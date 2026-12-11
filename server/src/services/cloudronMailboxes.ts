@@ -7,6 +7,7 @@ export interface DiscoveredCloudronMailbox {
   label: string;
   domain: string;
   ownerType: 'oidc' | 'user' | 'group';
+  aliases?: string[];
   connected: boolean;
 }
 

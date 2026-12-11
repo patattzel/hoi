@@ -6,12 +6,14 @@ import { formatBytes, formatRelativeTime, Locale, strings } from '../i18n';
 
 interface FilesViewProps {
   locale: Locale;
+  activeAccountId?: string;
   onOpenThread: (threadId: string) => void;
   onPreviewFile: (file: AttachmentItem) => void;
 }
 
 export const FilesView: React.FC<FilesViewProps> = ({
   locale,
+  activeAccountId = 'all',
   onOpenThread,
   onPreviewFile,
 }) => {
@@ -21,8 +23,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [type, setType] = useState<'all' | 'pdf' | 'image' | 'doc'>('all');
 
   useEffect(() => {
-    void api.files(q, type).then((res) => setFiles(res.files));
-  }, [q, type]);
+    void api.files(q, type, activeAccountId).then((res) => setFiles(res.files));
+  }, [q, type, activeAccountId]);
 
   return (
     <div>

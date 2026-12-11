@@ -1,14 +1,23 @@
 import type {
+  AccountIdentity,
   AttachmentItem,
   ClipItem,
+  CloudronAccountStatus,
+  ContactSuggestion,
+  ForwardingConfig,
   ScreenerItem,
+  SenderDossierResponse,
   SenderItem,
   SenderStatus,
   SettingsResponse,
+  SieveFilterRule,
+  SieveOverviewResponse,
+  SnippetItem,
   Summary,
   ThreadDetailResponse,
   ThreadSummary,
   User,
+  VacationConfig,
   WorldPost,
   WorldSubscriber,
 } from './types';
@@ -45,6 +54,11 @@ export const api = {
         providerName: string;
         imapEnabled: boolean;
         smtpEnabled: boolean;
+        needsOidcReauth?: boolean;
+        bridgeActive?: boolean;
+        bridgeError?: string;
+        sieveEnabled?: boolean;
+        contactsEnabled?: boolean;
         emailAddon: import('./types').CloudronEmailAddonInfo;
         demoMode: boolean;
       };
@@ -58,7 +72,10 @@ export const api = {
 
   logout: () => request<{ ok: boolean; logoutUrl?: string | null }>('/api/auth/logout', { method: 'POST' }),
 
-  summary: () => request<Summary>('/api/summary'),
+  summary: (accountId = 'all') =>
+    request<Summary>(
+      `/api/summary${accountId && accountId !== 'all' ? `?accountId=${encodeURIComponent(accountId)}` : ''}`
+    ),
 
   screener: () => request<{ items: ScreenerItem[] }>('/api/screener'),
 
@@ -71,15 +88,30 @@ export const api = {
   senders: (status = 'all') =>
     request<{ senders: SenderItem[] }>(`/api/senders?status=${encodeURIComponent(status)}`),
 
-  updateSender: (senderId: string, patch: { status?: SenderStatus; notes?: string; name?: string }) =>
+  senderDossier: (senderId: string) =>
+    request<SenderDossierResponse>(`/api/senders/${senderId}/dossier`),
+
+  updateSender: (
+    senderId: string,
+    patch: { status?: SenderStatus; notes?: string; name?: string; is_bundled?: boolean }
+  ) =>
     request<{ ok: boolean }>(`/api/senders/${senderId}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
 
-  threads: (box: string, q = '') =>
+  threads: (box: string, q = '', accountId = 'all') =>
     request<{ threads: ThreadSummary[] }>(
-      `/api/threads?box=${encodeURIComponent(box)}${q ? `&q=${encodeURIComponent(q)}` : ''}`
+      `/api/threads?box=${encodeURIComponent(box)}${q ? `&q=${encodeURIComponent(q)}` : ''}${
+        accountId && accountId !== 'all' ? `&accountId=${encodeURIComponent(accountId)}` : ''
+      }`
+    ),
+
+  searchImap: (q: string, accountId = 'all') =>
+    request<{ ok: boolean; synced: number; threads: ThreadSummary[] }>(
+      `/api/search/imap?q=${encodeURIComponent(q)}${
+        accountId && accountId !== 'all' ? `&accountId=${encodeURIComponent(accountId)}` : ''
+      }`
     ),
 
   threadDetail: (id: string) => request<ThreadDetailResponse>(`/api/threads/${id}`),
@@ -92,6 +124,7 @@ export const api = {
       is_set_aside: boolean;
       is_ignored: boolean;
       is_golden: boolean;
+      is_waiting_on: boolean;
       bubble_up_at: string | null;
       bubbled_up: boolean;
       subject: string;
@@ -139,15 +172,35 @@ export const api = {
   deleteThread: (id: string) =>
     request<{ ok: boolean }>(`/api/threads/${id}`, { method: 'DELETE' }),
 
+  snippets: () => request<{ snippets: SnippetItem[] }>('/api/snippets'),
+
+  saveSnippet: (payload: { shortcut: string; title: string; body: string }) =>
+    request<{ snippet: SnippetItem }>('/api/snippets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSnippet: (id: string) =>
+    request<{ ok: boolean }>(`/api/snippets/${id}`, { method: 'DELETE' }),
+
+  suggestContacts: (q = '') =>
+    request<{ contacts: ContactSuggestion[] }>(
+      `/api/contacts/suggest${q ? `?q=${encodeURIComponent(q)}` : ''}`
+    ),
+
   sendMessage: (payload: {
     to: string;
     cc?: string;
     subject: string;
     body: string;
     fromAccountId?: string;
+    fromAddress?: string;
+    fromName?: string;
     threadId?: string;
     inReplyTo?: string;
     clearReplyLater?: boolean;
+    markWaitingOn?: boolean;
+    followUpDays?: number;
     files?: File[];
   }) => {
     const fd = new FormData();
@@ -156,9 +209,15 @@ export const api = {
     fd.append('subject', payload.subject);
     fd.append('body', payload.body);
     if (payload.fromAccountId) fd.append('fromAccountId', payload.fromAccountId);
+    if (payload.fromAddress) fd.append('fromAddress', payload.fromAddress);
+    if (payload.fromName) fd.append('fromName', payload.fromName);
     if (payload.threadId) fd.append('threadId', payload.threadId);
     if (payload.inReplyTo) fd.append('inReplyTo', payload.inReplyTo);
     if (payload.clearReplyLater) fd.append('clearReplyLater', 'true');
+    if (payload.markWaitingOn) fd.append('markWaitingOn', 'true');
+    if (payload.followUpDays && payload.followUpDays > 0) {
+      fd.append('followUpDays', String(payload.followUpDays));
+    }
     for (const file of payload.files || []) {
       fd.append('attachments', file);
     }
@@ -167,6 +226,7 @@ export const api = {
       threadId: string;
       worldPostId?: string;
       deliveredVia: string;
+      fromAddress?: string;
       warning?: string;
     }>('/api/messages/send', {
       method: 'POST',
@@ -209,9 +269,11 @@ export const api = {
   deleteClip: (id: string) =>
     request<{ ok: boolean }>(`/api/clips/${id}`, { method: 'DELETE' }),
 
-  files: (q = '', type = 'all') =>
+  files: (q = '', type = 'all', accountId = 'all') =>
     request<{ files: AttachmentItem[] }>(
-      `/api/files?type=${encodeURIComponent(type)}${q ? `&q=${encodeURIComponent(q)}` : ''}`
+      `/api/files?type=${encodeURIComponent(type)}${q ? `&q=${encodeURIComponent(q)}` : ''}${
+        accountId && accountId !== 'all' ? `&accountId=${encodeURIComponent(accountId)}` : ''
+      }`
     ),
 
   worldPosts: () =>
@@ -264,6 +326,7 @@ export const api = {
       bridgeMailboxes: number;
       added: number;
       bridgeError?: string;
+      needsOidcReauth?: boolean;
       syncedMessages: number;
       errors: string[];
     }>('/api/cloudron/mailboxes/refresh', {
@@ -284,6 +347,80 @@ export const api = {
     request<{ ok: boolean; synced: number; errors: string[] }>('/api/settings/sync', {
       method: 'POST',
     }),
+
+  // Cloudron Mail Power Suite (Identities, Quota, Spam ACLs, ManageSieve)
+  updateAccountIdentities: (accountId: string, identities: AccountIdentity[]) =>
+    request<{ ok: boolean; identities: AccountIdentity[] }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/identities`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ identities }),
+      }
+    ),
+
+  cloudronAccountStatus: (accountId: string) =>
+    request<CloudronAccountStatus>(
+      `/api/accounts/${encodeURIComponent(accountId)}/cloudron-status`
+    ),
+
+  updateSpamAcl: (
+    accountId: string,
+    payload: { allowlist?: string[]; blocklist?: string[]; syncSpamAcl?: boolean }
+  ) =>
+    request<{ ok: boolean; allowlist?: string[]; blocklist?: string[] }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/spam-acl`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  sieveOverview: (accountId: string) =>
+    request<SieveOverviewResponse>(`/api/accounts/${encodeURIComponent(accountId)}/sieve`),
+
+  saveSieveVacation: (accountId: string, payload: VacationConfig) =>
+    request<{ ok: boolean; vacation: VacationConfig }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/sieve/vacation`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  saveSieveForwarding: (accountId: string, payload: ForwardingConfig) =>
+    request<{ ok: boolean; forwarding: ForwardingConfig }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/sieve/forwarding`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  createSieveFilter: (accountId: string, payload: Omit<SieveFilterRule, 'id'>) =>
+    request<{ ok: boolean; filter: SieveFilterRule }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/sieve/filters`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateSieveFilter: (accountId: string, filterId: string, patch: Partial<SieveFilterRule>) =>
+    request<{ ok: boolean; filter: SieveFilterRule }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/sieve/filters/${encodeURIComponent(filterId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  deleteSieveFilter: (accountId: string, filterId: string) =>
+    request<{ ok: boolean }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/sieve/filters/${encodeURIComponent(filterId)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   // HOI Calendar
   calendarOverview: (view: 'day' | 'week' | 'year', date: string) =>

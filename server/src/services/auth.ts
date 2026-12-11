@@ -5,7 +5,16 @@ import { v4 as uuidv4 } from 'uuid';
 import { DbClient } from '../db/client.js';
 import { config } from '../config.js';
 import { decryptSecret, encryptSecret } from './crypto.js';
-import { saveUserOidcTokens, syncBridgeMailboxesForUser } from './cloudronBridge.js';
+import {
+  getOidcSettings,
+  postOidcTokenEndpoint,
+  resolveOidcDiscovery,
+  revokeUserOidcTokens,
+  saveUserOidcTokens,
+  syncBridgeMailboxesForUser,
+} from './cloudronBridge.js';
+
+export type ThemeId = 'light' | 'nordic_sand' | 'dark' | 'tokyo_night' | 'everforest';
 
 export interface AuthUser {
   id: string;
@@ -16,11 +25,44 @@ export interface AuthUser {
   oidc_groups?: string[];
   signature: string;
   locale: 'de' | 'en';
-  theme: 'light' | 'dark';
+  theme: ThemeId;
   spy_pixel_blocking: boolean;
   world_slug: string;
   world_title: string;
   world_bio: string;
+}
+
+export async function seedStarterSnippets(db: DbClient, userId: string): Promise<void> {
+  const starters = [
+    {
+      shortcut: 'danke',
+      title: 'Kurzes Danke & Bestätigung',
+      body: 'Vielen Dank für die Nachricht! Ich schaue mir das gleich in Ruhe an und melde mich kurzfristig zurück.',
+    },
+    {
+      shortcut: 'termin',
+      title: 'Terminvorschlag-Einleitung',
+      body: 'Gerne können wir dazu kurz telefonieren oder uns online treffen. Passen dir folgende Zeitfenster?',
+    },
+    {
+      shortcut: 'kaffee',
+      title: 'Kaffee / Catch-up',
+      body: 'Lass uns doch demnächst mal wieder auf einen Kaffee zusammensitzen und kurz abgleichen, was ansteht.',
+    },
+    {
+      shortcut: 'kurz',
+      title: 'Eingang bestätigt',
+      body: 'Erhalten – danke dir! Ich kümmere mich darum.',
+    },
+  ];
+  for (const s of starters) {
+    await db.query(
+      `INSERT INTO snippets (id, user_id, shortcut, title, body)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (user_id, shortcut) DO NOTHING`,
+      [uuidv4(), userId, s.shortcut, s.title, s.body]
+    );
+  }
 }
 
 export interface AuthedRequest extends Request {
@@ -41,6 +83,26 @@ export function createPkcePair(): { verifier: string; challenge: string } {
   const verifier = crypto.randomBytes(32).toString('base64url');
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
   return { verifier, challenge };
+}
+
+export function resolveRequestOrigin(req?: Request): string {
+  const envOrigin = (process.env.CLOUDRON_APP_ORIGIN || process.env.APP_ORIGIN || '').replace(
+    /\/$/,
+    ''
+  );
+  if (envOrigin) return envOrigin;
+
+  if (req) {
+    const rawProto = req.get('x-forwarded-proto') || req.protocol || 'http';
+    const proto = rawProto.split(',')[0].trim();
+    const rawHost = req.get('x-forwarded-host') || req.get('host') || '';
+    const host = rawHost.split(',')[0].trim();
+    if (host) {
+      return `${proto}://${host}`.replace(/\/$/, '');
+    }
+  }
+
+  return config.appOrigin;
 }
 
 export async function createSession(db: DbClient, userId: string, res: Response): Promise<void> {
@@ -65,7 +127,15 @@ export async function createSession(db: DbClient, userId: string, res: Response)
 export async function destroySession(db: DbClient, req: Request, res: Response): Promise<void> {
   const rawToken = req.cookies?.[SESSION_COOKIE];
   if (rawToken) {
-    await db.query(`DELETE FROM sessions WHERE token_hash = $1`, [hashToken(rawToken)]);
+    const tokenHash = hashToken(rawToken);
+    const sess = await db.query<{ user_id: string }>(
+      `SELECT user_id FROM sessions WHERE token_hash = $1 LIMIT 1`,
+      [tokenHash]
+    );
+    await db.query(`DELETE FROM sessions WHERE token_hash = $1`, [tokenHash]);
+    if (sess.rows[0]?.user_id) {
+      await revokeUserOidcTokens(db, sess.rows[0].user_id).catch(() => {});
+    }
   }
   res.clearCookie(SESSION_COOKIE, { path: '/' });
 }
@@ -90,6 +160,8 @@ export async function getOrCreateDefaultUser(db: DbClient): Promise<AuthUser> {
      VALUES ($1, $2, $3, $4, $5, 'de', 'light', 'hoi', 'HOI World', 'Notizen & Updates – direkt aus meinem HOI-Postfach veröffentlicht.')`,
     [id, email.toLowerCase(), displayName, passwordHash, `Viele Grüße\n${displayName}`]
   );
+
+  await seedStarterSnippets(db, id);
 
   const created = await db.query<AuthUser>(
     `SELECT id, email, display_name, oidc_sub, oidc_username, oidc_groups,
@@ -128,7 +200,13 @@ export function createAuthMiddleware(db: DbClient) {
       }
 
       // In local / demo mode without OIDC, automatically sign in the local owner so the app works immediately
-      if (!config.cloudron.oidc.enabled && config.demoMode) {
+      const oidcActive =
+        config.cloudron.oidc.enabled ||
+        Boolean(
+          (process.env.CLOUDRON_OIDC_ISSUER || process.env.CLOUDRON_OIDC_DISCOVERY_URL) &&
+            process.env.CLOUDRON_OIDC_CLIENT_ID
+        );
+      if (!oidcActive && config.demoMode) {
         const defaultUser = await getOrCreateDefaultUser(db);
         await createSession(db, defaultUser.id, res);
         req.user = defaultUser;
@@ -139,7 +217,7 @@ export function createAuthMiddleware(db: DbClient) {
       res.status(401).json({
         error: 'Unauthorized',
         isCloudron: config.cloudron.isCloudron,
-        oidcEnabled: config.cloudron.oidc.enabled,
+        oidcEnabled: oidcActive,
         providerName: config.cloudron.oidc.providerName,
       });
     } catch (err) {
@@ -148,71 +226,108 @@ export function createAuthMiddleware(db: DbClient) {
   };
 }
 
-interface OidcDiscovery {
-  authorization_endpoint: string;
-  token_endpoint: string;
-  userinfo_endpoint: string;
-  end_session_endpoint?: string;
-}
-
-async function discoverOidc(): Promise<OidcDiscovery> {
-  if (
-    config.cloudron.oidc.authEndpoint &&
-    config.cloudron.oidc.tokenEndpoint &&
-    config.cloudron.oidc.profileEndpoint
-  ) {
-    return {
-      authorization_endpoint: config.cloudron.oidc.authEndpoint,
-      token_endpoint: config.cloudron.oidc.tokenEndpoint,
-      userinfo_endpoint: config.cloudron.oidc.profileEndpoint,
-    };
+export async function buildOidcLoginUrl(res: Response, req?: Request): Promise<string> {
+  const discovery = await resolveOidcDiscovery();
+  if (!discovery.authorization_endpoint) {
+    throw new Error('OIDC authorization_endpoint is not configured');
   }
-  const res = await fetch(config.cloudron.oidc.discoveryUrl);
-  if (!res.ok) {
-    throw new Error(`OIDC discovery failed with ${res.status}`);
-  }
-  return (await res.json()) as OidcDiscovery;
-}
-
-export async function buildOidcLoginUrl(res: Response): Promise<string> {
-  const discovery = await discoverOidc();
+  const settings = getOidcSettings();
   const state = crypto.randomBytes(24).toString('hex');
   const pkce = createPkcePair();
+  const origin = resolveRequestOrigin(req);
+  const redirectUri = `${origin}/api/auth/oidc/callback`;
 
-  const cookiePayload = encryptSecret(JSON.stringify({ state, verifier: pkce.verifier }));
+  const cookiePayload = encryptSecret(
+    JSON.stringify({ state, verifier: pkce.verifier, redirectUri })
+  );
   res.cookie(OIDC_STATE_COOKIE, cookiePayload, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: config.isProduction && config.appOrigin.startsWith('https://'),
+    secure: config.isProduction && origin.startsWith('https://'),
     maxAge: 10 * 60 * 1000,
     path: '/',
   });
 
-  const redirectUri = `${config.appOrigin}/api/auth/oidc/callback`;
+  const scopes = ['openid', 'profile', 'email'];
+  const supported = discovery.scopes_supported;
+  const supportsOffline = !supported || supported.includes('offline_access');
+  if (supportsOffline) {
+    scopes.push('offline_access');
+  }
+  if (supported?.includes('contacts')) {
+    scopes.push('contacts');
+  }
+
   const url = new URL(discovery.authorization_endpoint);
-  url.searchParams.set('client_id', config.cloudron.oidc.clientId);
+  url.searchParams.set('client_id', settings.clientId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('response_type', 'code');
-  // Request offline_access + prompt=consent (same as @cloudron/tegel) so Cloudron grants a refresh_token
-  url.searchParams.set('scope', 'openid profile email offline_access');
-  url.searchParams.set('prompt', 'consent');
+  url.searchParams.set('scope', scopes.join(' '));
+  if (supportsOffline) {
+    // Same as @cloudron/tegel: Cloudron grants a refresh_token when prompt=consent + offline_access
+    url.searchParams.set('prompt', 'consent');
+  }
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', pkce.challenge);
   url.searchParams.set('code_challenge_method', 'S256');
   return url.toString();
 }
 
-export async function buildOidcLogoutUrl(): Promise<string | null> {
-  if (!config.cloudron.oidc.enabled) return null;
+export async function buildOidcLogoutUrl(req?: Request): Promise<string | null> {
+  if (!config.cloudron.oidc.enabled && !process.env.CLOUDRON_OIDC_DISCOVERY_URL && !process.env.CLOUDRON_OIDC_ISSUER) {
+    return null;
+  }
   try {
-    const discovery = await discoverOidc();
+    const discovery = await resolveOidcDiscovery();
+    const settings = getOidcSettings();
     if (!discovery.end_session_endpoint) return null;
+    const origin = resolveRequestOrigin(req);
     const url = new URL(discovery.end_session_endpoint);
-    url.searchParams.set('post_logout_redirect_uri', `${config.appOrigin}/`);
-    url.searchParams.set('client_id', config.cloudron.oidc.clientId);
+    url.searchParams.set('post_logout_redirect_uri', `${origin}/`);
+    url.searchParams.set('client_id', settings.clientId);
     return url.toString();
   } catch {
     return null;
+  }
+}
+
+async function enrichProfileFromScim(
+  username: string
+): Promise<{ displayName?: string; groups?: string[] }> {
+  const origin = (process.env.CLOUDRON_SCIM_ORIGIN || config.cloudron.scim.origin || '').replace(
+    /\/$/,
+    ''
+  );
+  const token = (process.env.CLOUDRON_SCIM_TOKEN || config.cloudron.scim.token || '').trim();
+  if (!origin || !token || !username) return {};
+
+  try {
+    const url = `${origin}/Users?filter=${encodeURIComponent(`userName eq "${username}"`)}`;
+    const res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/scim+json, application/json',
+      },
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) return {};
+    const json = (await res.json()) as {
+      Resources?: Array<{
+        displayName?: string;
+        groups?: Array<{ display?: string; value?: string }>;
+      }>;
+    };
+    const record = json.Resources?.[0];
+    if (!record) return {};
+    const groups = Array.isArray(record.groups)
+      ? record.groups.map((g) => String(g.display || g.value || '').trim()).filter(Boolean)
+      : undefined;
+    return {
+      displayName: record.displayName || undefined,
+      groups,
+    };
+  } catch {
+    return {};
   }
 }
 
@@ -227,14 +342,17 @@ export async function handleOidcCallback(
 
   let expectedState = '';
   let codeVerifier = '';
+  let cookieRedirectUri = '';
   if (rawCookie) {
     try {
       const parsed = JSON.parse(decryptSecret(String(rawCookie))) as {
         state?: string;
         verifier?: string;
+        redirectUri?: string;
       };
       expectedState = parsed.state || '';
       codeVerifier = parsed.verifier || '';
+      cookieRedirectUri = parsed.redirectUri || '';
     } catch {
       expectedState = String(rawCookie);
     }
@@ -245,45 +363,91 @@ export async function handleOidcCallback(
   }
   res.clearCookie(OIDC_STATE_COOKIE, { path: '/' });
 
-  const discovery = await discoverOidc();
-  const redirectUri = `${config.appOrigin}/api/auth/oidc/callback`;
+  const discovery = await resolveOidcDiscovery();
+  const settings = getOidcSettings();
+  const redirectUri = cookieRedirectUri || `${resolveRequestOrigin(req)}/api/auth/oidc/callback`;
 
-  const tokenParams = new URLSearchParams({
+  const tokenParams: Record<string, string> = {
     grant_type: 'authorization_code',
     code,
     redirect_uri: redirectUri,
-    client_id: config.cloudron.oidc.clientId,
-    client_secret: config.cloudron.oidc.clientSecret,
-  });
+  };
   if (codeVerifier) {
-    tokenParams.set('code_verifier', codeVerifier);
+    tokenParams.code_verifier = codeVerifier;
   }
 
-  const tokenRes = await fetch(discovery.token_endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: tokenParams,
-  });
+  // Use RFC 6749 HTTP Basic client auth (standard used by @cloudron/tegel / openid-client)
+  // with automatic client_secret_post fallback.
+  const tokenRes = await postOidcTokenEndpoint(
+    discovery.token_endpoint,
+    tokenParams,
+    settings.clientId,
+    settings.clientSecret
+  );
 
   if (!tokenRes.ok) {
-    throw Object.assign(new Error('OIDC token exchange failed'), { statusCode: 401 });
+    const detail = await tokenRes.text().catch(() => '');
+    throw Object.assign(new Error(`OIDC token exchange failed: ${detail.slice(0, 160)}`), {
+      statusCode: 401,
+    });
   }
   const tokenJson = (await tokenRes.json()) as {
     access_token?: string;
     refresh_token?: string;
     expires_in?: number;
+    id_token?: string;
   };
   if (!tokenJson.access_token) {
     throw Object.assign(new Error('Missing access_token from OIDC provider'), { statusCode: 401 });
   }
 
-  const profileRes = await fetch(discovery.userinfo_endpoint, {
-    headers: { Authorization: `Bearer ${tokenJson.access_token}` },
-  });
-  if (!profileRes.ok) {
-    throw Object.assign(new Error('OIDC userinfo request failed'), { statusCode: 401 });
+  let idClaims: Record<string, unknown> = {};
+  if (tokenJson.id_token) {
+    const parts = String(tokenJson.id_token).split('.');
+    if (parts.length === 3 && parts[1]) {
+      try {
+        const parsed = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          idClaims = parsed as Record<string, unknown>;
+        }
+      } catch {
+        idClaims = {};
+      }
+    }
   }
-  const profile = (await profileRes.json()) as {
+
+  let userinfoData: Record<string, unknown> = {};
+  if (discovery.userinfo_endpoint) {
+    try {
+      const profileRes = await fetch(discovery.userinfo_endpoint, {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (profileRes.ok) {
+        const parsed = (await profileRes.json()) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          userinfoData = parsed;
+        }
+      } else if (!idClaims.sub) {
+        throw Object.assign(new Error('OIDC userinfo request failed'), { statusCode: 401 });
+      }
+    } catch (err) {
+      if (!idClaims.sub) {
+        throw Object.assign(
+          new Error(err instanceof Error ? err.message : 'OIDC userinfo request failed'),
+          { statusCode: 401 }
+        );
+      }
+    }
+  }
+
+  const mergedProfile = { ...idClaims, ...userinfoData };
+  if (!mergedProfile.sub) {
+    throw Object.assign(new Error('OIDC profile is missing required sub claim'), {
+      statusCode: 401,
+    });
+  }
+  const profile = mergedProfile as {
     sub: string;
     email?: string;
     name?: string;
@@ -296,17 +460,28 @@ export async function handleOidcCallback(
     profile.email ||
     `${profile.preferred_username || profile.sub}@${defaultDomain}`
   ).toLowerCase();
-  const displayName = profile.name || profile.preferred_username || email.split('@')[0];
-  const oidcUsername = (profile.preferred_username || profile.sub || email.split('@')[0] || '').toLowerCase();
+  const oidcUsername = (
+    profile.preferred_username ||
+    profile.sub ||
+    email.split('@')[0] ||
+    ''
+  ).toLowerCase();
+
+  // Opportunistic SCIM enrichment if available on Cloudron
+  const scim = await enrichProfileFromScim(oidcUsername);
+  const displayName =
+    profile.name || scim.displayName || profile.preferred_username || email.split('@')[0];
   const oidcGroups = Array.isArray(profile.groups)
     ? profile.groups.map((g) => String(g).trim()).filter(Boolean)
-    : [];
+    : scim.groups || [];
 
   const existing = await db.query<AuthUser>(
     `SELECT id, email, display_name, oidc_sub, oidc_username, oidc_groups,
             signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
-     FROM users WHERE oidc_sub = $1 OR email = $2 LIMIT 1`,
-    [profile.sub, email]
+     FROM users
+     WHERE oidc_sub = $1 OR LOWER(oidc_username) = LOWER($2) OR LOWER(email) = LOWER($3)
+     LIMIT 1`,
+    [profile.sub, oidcUsername, email]
   );
 
   let user: AuthUser;
@@ -342,6 +517,7 @@ export async function handleOidcCallback(
         `${displayName} — HOI World`,
       ]
     );
+    await seedStarterSnippets(db, id);
     const created = await db.query<AuthUser>(
       `SELECT id, email, display_name, oidc_sub, oidc_username, oidc_groups,
               signature, locale, theme, spy_pixel_blocking, world_slug, world_title, world_bio
@@ -359,7 +535,9 @@ export async function handleOidcCallback(
   });
 
   // Immediately discover and provision all assigned Cloudron mailboxes via App Bridge (non-fatal fallback)
-  const bridgeSync = await syncBridgeMailboxesForUser(db, user);
+  const bridgeSync = await syncBridgeMailboxesForUser(db, user, {
+    userDisplayName: user.display_name,
+  });
   if (!bridgeSync.ok && config.cloudron.isCloudron) {
     console.warn('[HOI Cloudron Bridge] Initial mailbox sync note:', bridgeSync.error);
   }

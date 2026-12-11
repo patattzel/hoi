@@ -1,4 +1,7 @@
 export type SenderStatus = 'pending' | 'imbox' | 'feed' | 'paper_trail' | 'blocked';
+export type ThemeId = 'light' | 'nordic_sand' | 'dark' | 'tokyo_night' | 'everforest';
+export type LayoutMode = 'desk' | 'split';
+
 export type ViewMode =
   | 'imbox'
   | 'feed'
@@ -8,6 +11,7 @@ export type ViewMode =
   | 'bubble_up'
   | 'reply_later'
   | 'set_aside'
+  | 'waiting_on'
   | 'everything'
   | 'sent'
   | 'ignored'
@@ -24,11 +28,18 @@ export interface User {
   display_name: string;
   signature: string;
   locale: 'de' | 'en';
-  theme: 'light' | 'dark';
+  theme: ThemeId;
   spy_pixel_blocking: boolean;
   world_slug: string;
   world_title: string;
   world_bio: string;
+}
+
+export interface PerAccountSummary {
+  accountId: string;
+  email: string;
+  imboxUnseen: number;
+  totalCount: number;
 }
 
 export interface Summary {
@@ -39,9 +50,11 @@ export interface Summary {
   paperTrailTotal: number;
   replyLaterCount: number;
   setAsideCount: number;
+  waitingOnCount: number;
   bubbleUpScheduledCount: number;
   bubbledUpCount: number;
   spyPixelsBlockedTotal: number;
+  perAccount?: PerAccountSummary[];
 }
 
 export interface BlockedPixel {
@@ -81,10 +94,13 @@ export interface ScreenerItem {
   latestMessage: {
     id: string;
     thread_id: string;
+    mailbox_email?: string;
     subject: string;
     snippet: string;
     html_sanitized: string;
     spy_pixels_blocked: BlockedPixel[];
+    unsubscribe_url?: string | null;
+    unsubscribe_mailto?: string | null;
     received_at: string;
   } | null;
   attachments: Array<{ filename: string; content_type: string; size_bytes: number }>;
@@ -92,6 +108,8 @@ export interface ScreenerItem {
 
 export interface ThreadSummary {
   id: string;
+  account_id?: string | null;
+  mailbox_email?: string;
   subject: string;
   original_subject: string;
   snippet: string;
@@ -101,6 +119,8 @@ export interface ThreadSummary {
   is_set_aside: boolean;
   is_ignored: boolean;
   is_golden?: boolean;
+  is_waiting_on?: boolean;
+  waiting_since?: string | null;
   bubble_up_at: string | null;
   bubbled_up: boolean;
   last_message_at: string;
@@ -111,6 +131,8 @@ export interface ThreadSummary {
   primary_sender_name: string;
   avatar_color: string | null;
   sender_id: string | null;
+  sender_bundled?: boolean;
+  unsubscribe_url?: string | null;
   sender_status?: SenderStatus;
   sender_notes?: string;
   note_count?: number;
@@ -121,6 +143,8 @@ export interface ThreadSummary {
     html_sanitized: string;
     text_body: string;
     spy_pixels_blocked: BlockedPixel[];
+    unsubscribe_url?: string | null;
+    unsubscribe_mailto?: string | null;
     received_at: string;
   } | null;
   attachments?: AttachmentItem[];
@@ -130,6 +154,9 @@ export interface MessageItem {
   id: string;
   thread_id: string;
   sender_id: string | null;
+  account_id?: string | null;
+  mailbox_email?: string;
+  delivered_to?: string;
   rfc_message_id: string | null;
   in_reply_to: string | null;
   from_email: string;
@@ -143,6 +170,8 @@ export interface MessageItem {
   direction: 'inbound' | 'outbound';
   spy_pixels_blocked: BlockedPixel[];
   has_remote_images: boolean;
+  unsubscribe_url?: string | null;
+  unsubscribe_mailto?: string | null;
   reactions?: string[];
   received_at: string;
 }
@@ -191,8 +220,39 @@ export interface SenderItem {
   status: SenderStatus;
   avatar_color: string;
   notes: string;
+  is_bundled?: boolean;
   screened_at: string | null;
   message_count: number;
+}
+
+export interface SenderDossierResponse {
+  sender: SenderItem;
+  threads: Array<{
+    id: string;
+    subject: string;
+    snippet: string;
+    box: string;
+    is_seen: boolean;
+    is_golden?: boolean;
+    is_waiting_on?: boolean;
+    last_message_at: string;
+    message_count: number;
+    has_attachments: boolean;
+  }>;
+  attachments: AttachmentItem[];
+  stats: {
+    message_count: number;
+    thread_count: number;
+    spy_pixels_blocked_total: number;
+  };
+}
+
+export interface SnippetItem {
+  id: string;
+  shortcut: string;
+  title: string;
+  body: string;
+  created_at: string;
 }
 
 export interface WorldPost {
@@ -213,6 +273,16 @@ export interface WorldSubscriber {
   created_at: string;
 }
 
+export interface AccountIdentity {
+  id: string;
+  email: string;
+  displayName: string;
+  signature: string;
+  isPrimary: boolean;
+  isDefault: boolean;
+  source: 'primary' | 'cloudron_alias' | 'custom';
+}
+
 export interface MailAccount {
   id: string;
   label: string;
@@ -225,13 +295,93 @@ export interface MailAccount {
   smtp_port?: number;
   smtp_secure?: boolean;
   smtp_user?: string;
+  sieve_host?: string;
+  sieve_port?: number;
+  sieve_secure?: boolean;
+  sync_spam_acl?: boolean;
   is_cloudron_default: boolean;
   is_primary?: boolean;
   auth_mode?: 'password' | 'cloudron_oidc';
   aliases_json?: string[];
+  identities_json?: AccountIdentity[];
   last_synced_at: string | null;
   last_error: string | null;
   enabled: boolean;
+}
+
+export interface ContactSuggestion {
+  email: string;
+  name: string;
+  source: 'collected' | 'sender' | 'cloudron';
+}
+
+export interface CloudronAccountStatus {
+  supported: boolean;
+  needsOidcReauth: boolean;
+  syncSpamAcl?: boolean;
+  usage: { diskSize: number; storageQuota: number } | null;
+  spamLearn: Record<string, unknown> | null;
+  allowlist: string[];
+  blocklist: string[];
+  autoexpunge: { spam: number | 'never' | null; trash: number | 'never' | null } | null;
+}
+
+export interface VacationConfig {
+  enabled: boolean;
+  subject: string;
+  message: string;
+  days: number;
+  startDate: string;
+  endDate: string;
+  addresses: string[];
+}
+
+export interface ForwardingConfig {
+  enabled: boolean;
+  address: string;
+}
+
+export interface SieveFilterCondition {
+  field: 'from' | 'to' | 'cc' | 'subject' | 'body' | 'size';
+  mode: 'contains' | 'is' | 'matches' | 'over' | 'under';
+  value: string;
+}
+
+export interface SieveFilterAction {
+  type: 'move' | 'addflag' | 'spam' | 'delete' | 'redirect' | 'keep';
+  folder?: string;
+  address?: string;
+  flag?: string;
+}
+
+export interface SieveFilterRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  conditionJoin: 'allof' | 'anyof';
+  conditions: SieveFilterCondition[];
+  actions: SieveFilterAction[];
+  stop: boolean;
+}
+
+export interface ImapFolderItem {
+  path: string;
+  name: string;
+  delimiter: string;
+  specialUse: 'inbox' | 'sent' | 'spam' | 'trash' | 'drafts' | 'archive' | 'all' | 'custom';
+  messages: number;
+  unseen: number;
+}
+
+export interface SieveOverviewResponse {
+  available: boolean;
+  scriptName?: string;
+  error?: string;
+  vacation: VacationConfig;
+  forwarding: ForwardingConfig;
+  filters: SieveFilterRule[];
+  folders: ImapFolderItem[];
+  capabilities?: Record<string, string>;
 }
 
 export interface CloudronEmailAddonInfo {
@@ -242,6 +392,8 @@ export interface CloudronEmailAddonInfo {
   imapPort?: number;
   smtpHost: string;
   smtpPort?: number;
+  sieveHost?: string;
+  sievePort?: number;
   discoveryApiEnabled: boolean;
   appBridgeEnabled?: boolean;
 }
@@ -251,6 +403,7 @@ export interface DiscoveredCloudronMailbox {
   label: string;
   domain: string;
   ownerType: 'oidc' | 'user' | 'group';
+  aliases?: string[];
   connected: boolean;
 }
 
@@ -259,6 +412,7 @@ export interface CloudronMailboxesResponse {
   appBridgeEnabled?: boolean;
   bridgeActive?: boolean;
   bridgeError?: string;
+  needsOidcReauth?: boolean;
   domains: string[];
   imapHost: string;
   smtpHost: string;

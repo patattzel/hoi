@@ -51,10 +51,16 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       } else if (e.key === 'k' || e.key === 'ArrowUp') {
         e.preventDefault();
         setCursor((c) => Math.max(0, c - 1));
-      } else if (e.key === 'y' || e.key === 'Y') {
+      } else if (e.key === '1' || e.key === 'y' || e.key === 'Y') {
         e.preventDefault();
         onDecide(active.id, 'imbox');
-      } else if (e.key === 'n' || e.key === 'N') {
+      } else if (e.key === '2' || e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        onDecide(active.id, 'feed');
+      } else if (e.key === '3' || e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        onDecide(active.id, 'paper_trail');
+      } else if (e.key === '4' || e.key === 'n' || e.key === 'N') {
         e.preventDefault();
         onDecide(active.id, 'blocked');
       }
@@ -71,8 +77,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           <p className="page-subtitle">{t.screenerSubtitle}</p>
         </div>
         {items.length > 0 && (
-          <span style={{ fontSize: 12.5, color: 'var(--ink-3)' }}>
-            Tipp: <kbd>Y</kbd> Imbox · <kbd>N</kbd> Blockieren · <kbd>J</kbd>/<kbd>K</kbd>
+          <span style={{ fontSize: 12.5, color: 'var(--ink-3)', display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <kbd>1</kbd>/<kbd>Y</kbd> Imbox · <kbd>2</kbd>/<kbd>F</kbd> Feed · <kbd>3</kbd>/<kbd>P</kbd> Paper Trail · <kbd>4</kbd>/<kbd>N</kbd> {t.blockSender} · <kbd>J</kbd>/<kbd>K</kbd>
           </span>
         )}
       </div>
@@ -88,6 +94,16 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           {items.map((item, idx) => {
             const initials = (item.name || item.email).slice(0, 2).toUpperCase();
             const blockedCount = item.latestMessage?.spy_pixels_blocked?.length || 0;
+            const hasUnsub = Boolean(
+              item.latestMessage?.unsubscribe_url || item.latestMessage?.unsubscribe_mailto
+            );
+            const isReceipt =
+              /rechnung|invoice|receipt|quittung|ticket|bestätigung|order|buchung|beleg/i.test(
+                item.latestMessage?.subject || ''
+              ) ||
+              item.attachments.some((att) =>
+                /invoice|rechnung|receipt|quittung/i.test(att.filename)
+              );
             const stamp = getMonogramPalette(item.email, isDark);
 
             return (
@@ -117,7 +133,23 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {isReceipt ? (
+                      <span className="screener-signal-chip recommend-paper">
+                        <Receipt size={11} />
+                        {locale === 'de' ? 'Beleg → Paper Trail' : 'Receipt → Paper Trail'}
+                      </span>
+                    ) : hasUnsub || blockedCount > 0 ? (
+                      <span className="screener-signal-chip recommend-feed">
+                        <BookOpen size={11} />
+                        {locale === 'de' ? 'Newsletter → The Feed' : 'Newsletter → The Feed'}
+                      </span>
+                    ) : (
+                      <span className="screener-signal-chip recommend-human">
+                        <ShieldCheck size={11} />
+                        {locale === 'de' ? '0 Tracker · Persönlich' : '0 Trackers · Personal'}
+                      </span>
+                    )}
                     {blockedCount > 0 && (
                       <span className="badge badge-sage">
                         <ShieldCheck size={12} />
@@ -166,6 +198,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       <ThumbsUp size={14} />
                       <Inbox size={13} />
                       <span>{t.allowImbox}</span>
+                      <kbd>1</kbd>
                     </button>
                     <button
                       type="button"
@@ -174,6 +207,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     >
                       <BookOpen size={13} />
                       <span>{t.allowFeed}</span>
+                      <kbd>2</kbd>
                     </button>
                     <button
                       type="button"
@@ -182,6 +216,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     >
                       <Receipt size={13} />
                       <span>{t.allowPaperTrail}</span>
+                      <kbd>3</kbd>
                     </button>
                   </div>
 
@@ -192,6 +227,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   >
                     <ThumbsDown size={14} />
                     <span>{t.blockSender}</span>
+                    <kbd>4</kbd>
                   </button>
                 </div>
               </article>

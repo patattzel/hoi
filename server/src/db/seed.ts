@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { DbClient } from './client.js';
 import { ingestEmail } from '../services/ingestion.js';
-import { getOrCreateDefaultUser } from '../services/auth.js';
+import { getOrCreateDefaultUser, seedStarterSnippets } from '../services/auth.js';
 import {
   addDays,
   generateIcsFeed,
@@ -88,6 +88,7 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
       <p>Diese Woche schauen wir uns an, warum immer mehr Entwickler ihre digitalen Werkzeuge wieder selbst hosten – von RSS-Readern bis zu eigenen E-Mail-Workflows.</p>
       <blockquote>„Gute Software respektiert deine Aufmerksamkeit. Sie schreit dich nicht mit roten Badges an.“</blockquote>
       <p>Außerdem: 5 lesenswerte Essays über Open-Source-Design, Typografie im Web und langlebige Produkte.</p>
+      <p style="font-size:12px"><a href="https://densediscovery.com/unsubscribe?id=318">Newsletter abbestellen (Unsubscribe)</a></p>
       <img src="https://open.substack.com/pub/dense/track?id=99812" width="1" height="1" alt="" />
       <img src="https://pixel.mailchimp.com/beacon/open.gif?u=123" width="1" height="1" alt="" />`,
     receivedAt: hoursAgo(1.2),
@@ -160,7 +161,16 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
     forceSeen: false,
   });
 
-  // Add a Private Note & a Clip on Jonas's thread
+  // Add a Private Note & a Clip on Jonas's thread, plus persistent relationship note on Jonas
+  await db.query(
+    `UPDATE senders SET notes = $1 WHERE user_id = $2 AND LOWER(email) = LOWER($3)`,
+    [
+      'Cloudron- & DevOps-Partner (Zürich). Bevorzugt knappe Checklisten und konkrete Zeitfenster am Vormittag.',
+      user.id,
+      'jonas@keller-dev.de',
+    ]
+  );
+
   await db.query(
     `INSERT INTO notes (id, user_id, thread_id, content) VALUES ($1, $2, $3, $4)`,
     [
@@ -343,6 +353,7 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
       <h3>2. Spy-Pixel sind allgegenwärtig</h3>
       <p>Über 65% aller kommerziellen Newsletter enthalten unsichtbare 1×1-Pixel, die Uhrzeit, Standort und Gerät beim Öffnen melden. Ein eingebauter Sanitizer plus signierter Image-Proxy schiebt dem sofort einen Riegel vor.</p>
       <p>Viel Spaß beim Lesen – und bis nächsten Sonntag!</p>
+      <p style="font-size:12px"><a href="https://selfhostweekly.org/unsubscribe?email=hallo">Newsletter abbestellen</a></p>
       <img src="https://trk.klclick.com/o/weekly142.gif" width="1" height="1" alt="" />`,
     receivedAt: hoursAgo(6),
     forceBox: 'feed',
@@ -364,7 +375,7 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
   });
 
   // =========================================================================
-  // 4. PAPER TRAIL (Receipts, invoices, shipping confirmations)
+  // 4. PAPER TRAIL (Receipts, invoices, shipping confirmations + Bundling)
   // =========================================================================
   await ingestEmail(db, {
     userId: user.id,
@@ -390,6 +401,34 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
       },
     ],
   });
+
+  await ingestEmail(db, {
+    userId: user.id,
+    from: { name: 'Hetzner Cloud Billing', address: 'billing@hetzner.com' },
+    to: [me],
+    subject: 'Storage Box BX11 Snapshot-Bericht & Beleg (3,81 €)',
+    html: `<p>Guten Tag,</p>
+      <p>der monatliche Backup-Beleg für Ihre <strong>Storage Box BX11</strong> liegt bereit.</p>
+      <p><strong>Betrag:</strong> 3,81 € · <strong>Status:</strong> Bezahlt</p>`,
+    receivedAt: hoursAgo(42),
+    forceBox: 'paper_trail',
+    forceSeen: true,
+    attachments: [
+      {
+        filename: 'Hetzner-StorageBox-2026-11.pdf',
+        contentType: 'application/pdf',
+        content: makeMinimalPdf(
+          'Hetzner Storage Box BX11 - Beleg',
+          'Backup-Storage - 3,81 EUR - Bezahlt'
+        ),
+      },
+    ],
+  });
+
+  await db.query(
+    `UPDATE senders SET is_bundled = TRUE WHERE user_id = $1 AND LOWER(email) = LOWER($2)`,
+    [user.id, 'billing@hetzner.com']
+  );
 
   await ingestEmail(db, {
     userId: user.id,
@@ -425,6 +464,31 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
     forceBox: 'paper_trail',
     forceSeen: true,
   });
+
+  // Outbound thread awaiting reply ("Warten auf Antwort")
+  const waitingThread = await ingestEmail(db, {
+    userId: user.id,
+    from: me,
+    to: [{ name: 'David Meier', address: 'david@architektur-zuerich.ch' }],
+    subject: 'Angebot & Zeitplan für Q1-Migration – passt das so?',
+    html: `<p>Hoi David,</p>
+      <p>ich habe dir heute Morgen den aktualisierten Zeitplan samt Cloudron-Migration geschickt. Gibst du mir kurz Bescheid, ob der 18. Januar für euer Team passt?</p>
+      <p>Liebe Grüße,<br/>${user.display_name}</p>`,
+    receivedAt: hoursAgo(36),
+    direction: 'outbound',
+    forceBox: 'sent',
+    forceSeen: true,
+  });
+
+  await db.query(
+    `UPDATE threads
+     SET is_waiting_on = TRUE,
+         waiting_since = $1,
+         primary_sender_email = 'david@architektur-zuerich.ch',
+         primary_sender_name = 'David Meier'
+     WHERE id = $2`,
+    [hoursAgo(36).toISOString(), waitingThread.threadId]
+  );
 
   // =========================================================================
   // 5. HOI WORLD (Initial published blog post + subscriber)
@@ -746,6 +810,8 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
      VALUES ($1, $2, 'Morgen-Triage & Screener', 'Fokus', $3, $4, 'Alle neuen Absender gescreent.')`,
     [uuidv4(), user.id, at(today, 8, 15), at(today, 9, 0)]
   );
+
+  await seedStarterSnippets(db, user.id);
 
   return true;
 }

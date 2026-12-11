@@ -1,33 +1,43 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Clock, Keyboard, Layers, PenSquare, Play, Search, X } from 'lucide-react';
-import type { ThreadSummary } from '../types';
-import { Locale, strings } from '../i18n';
+import { Clock, Columns2, Hourglass, Keyboard, Layers, Palette, Play, Search, X } from 'lucide-react';
+import type { LayoutMode, ThemeId, ThreadSummary } from '../types';
+import { Locale, strings, THEME_META } from '../i18n';
 
 interface PaperStacksDockProps {
   replyLaterThreads: ThreadSummary[];
   setAsideThreads: ThreadSummary[];
+  waitingOnCount?: number;
   locale: Locale;
+  theme: ThemeId;
+  layoutMode: LayoutMode;
   onOpenThread: (threadId: string) => void;
   onOpenFullStack: (view: 'reply_later' | 'set_aside') => void;
+  onOpenWaitingOn?: () => void;
   onLaunchFocusReply: () => void;
   onRemoveReplyLater: (threadId: string) => void;
   onRemoveSetAside: (threadId: string) => void;
   onOpenPalette: () => void;
-  onCompose: () => void;
+  onToggleLayout: () => void;
+  onCycleTheme: () => void;
   onOpenShortcuts: () => void;
 }
 
 export const PaperStacksDock: React.FC<PaperStacksDockProps> = ({
   replyLaterThreads,
   setAsideThreads,
+  waitingOnCount = 0,
   locale,
+  theme,
+  layoutMode,
   onOpenThread,
   onOpenFullStack,
+  onOpenWaitingOn,
   onLaunchFocusReply,
   onRemoveReplyLater,
   onRemoveSetAside,
   onOpenPalette,
-  onCompose,
+  onToggleLayout,
+  onCycleTheme,
   onOpenShortcuts,
 }) => {
   const t = strings[locale];
@@ -152,15 +162,47 @@ export const PaperStacksDock: React.FC<PaperStacksDockProps> = ({
         </button>
         <span className="fizzy-bar-sep" aria-hidden="true" />
         <button
-          id="bar-btn-compose"
+          id="bar-btn-layout"
+          type="button"
+          className={`fizzy-bar-btn ${layoutMode === 'split' ? 'active' : ''}`}
+          onClick={onToggleLayout}
+          title={locale === 'de' ? 'Split / Reading Desk umschalten' : 'Toggle Split / Reading Desk'}
+        >
+          <Columns2 size={13} />
+          <span>{layoutMode === 'split' ? t.splitMode : t.deskMode}</span>
+          <kbd>V</kbd>
+        </button>
+        <span className="fizzy-bar-sep" aria-hidden="true" />
+        <button
+          id="bar-btn-theme"
           type="button"
           className="fizzy-bar-btn"
-          onClick={onCompose}
+          onClick={onCycleTheme}
+          title={locale === 'de' ? 'Theme wechseln' : 'Cycle theme'}
         >
-          <PenSquare size={13} />
-          <span>{t.compose}</span>
-          <kbd>C</kbd>
+          <Palette size={13} />
+          <span>
+            {(() => {
+              const meta = THEME_META.find((m) => m.id === theme) || THEME_META[0];
+              return locale === 'de' ? meta.labelDe : meta.labelEn;
+            })()}
+          </span>
         </button>
+        {waitingOnCount > 0 && onOpenWaitingOn && (
+          <>
+            <span className="fizzy-bar-sep" aria-hidden="true" />
+            <button
+              id="bar-btn-waiting"
+              type="button"
+              className="fizzy-bar-btn"
+              onClick={onOpenWaitingOn}
+              title={t.waitingOn}
+            >
+              <Hourglass size={13} />
+              <span>{waitingOnCount}</span>
+            </button>
+          </>
+        )}
         <span className="fizzy-bar-sep" aria-hidden="true" />
         <button
           id="bar-btn-shortcuts"

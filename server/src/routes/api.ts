@@ -17,10 +17,22 @@ import {
 } from '../services/auth.js';
 import { encryptSecret } from '../services/crypto.js';
 import {
+  AccountIdentity,
+  buildMergedIdentities,
+  exchangeOidcTokenForResource,
   getAppBridgeOrigin,
+  getMailAutoexpungeFromBridge,
+  getMailboxSpamAllowlistFromBridge,
+  getMailboxSpamBlocklistFromBridge,
+  getMailboxSpamLearnFromBridge,
+  getMailboxUsageFromBridge,
+  getUserOidcTokenStatus,
+  setMailboxSpamAllowlistOnBridge,
+  setMailboxSpamBlocklistOnBridge,
   syncBridgeMailboxesForUser,
 } from '../services/cloudronBridge.js';
 import {
+  DiscoveredCloudronMailbox,
   discoverAssignedMailboxes,
   verifyCloudronImapCredentials,
 } from '../services/cloudronMailboxes.js';
@@ -32,13 +44,24 @@ import {
   ingestEmail,
   slugify,
 } from '../services/ingestion.js';
+import { subscribeUserEvents } from '../services/realtimeHub.js';
 import {
   formatComposedTextToHtml,
   plainTextToHtml,
   sanitizeEmailHtml,
   stripHtmlToSnippet,
 } from '../services/sanitizer.js';
-import { sendOutboundEmail } from '../services/smtpSender.js';
+import {
+  DbAccountForSieve,
+  SieveError,
+  createSieveFilter,
+  deleteSieveFilter,
+  getSieveOverview,
+  setSieveForwarding,
+  setSieveVacation,
+  updateSieveFilter,
+} from '../services/sieveClient.js';
+import { isAddressAllowedForAccount, sendOutboundEmail } from '../services/smtpSender.js';
 import { ImapSyncWorker } from '../services/imapWorker.js';
 import { BubbleUpWorker } from '../services/bubbleUpWorker.js';
 import { createCalendarRouter } from './calendar.js';
@@ -161,13 +184,16 @@ export function createApiRouter(
   // =========================================================================
   // AUTHENTICATION (Cloudron OIDC + Local Login + Dev Auto-Login)
   // =========================================================================
-  router.get('/auth/oidc/login', async (_req, res, next) => {
+  router.get('/auth/oidc/login', async (req, res, next) => {
     try {
-      if (!config.cloudron.oidc.enabled) {
+      const oidcActive =
+        config.cloudron.oidc.enabled ||
+        Boolean((process.env.CLOUDRON_OIDC_ISSUER || process.env.CLOUDRON_OIDC_DISCOVERY_URL) && process.env.CLOUDRON_OIDC_CLIENT_ID);
+      if (!oidcActive) {
         res.redirect('/');
         return;
       }
-      const url = await buildOidcLoginUrl(res);
+      const url = await buildOidcLoginUrl(res, req);
       res.redirect(url);
     } catch (err) {
       next(err);
@@ -176,7 +202,9 @@ export function createApiRouter(
 
   router.get('/auth/oidc/callback', async (req, res, next) => {
     try {
-      await handleOidcCallback(db, req, res);
+      const user = await handleOidcCallback(db, req, res);
+      // Kick off immediate IMAP sync across all newly provisioned Cloudron mailboxes
+      imapWorker.triggerUserSync(user.id);
       res.redirect('/');
     } catch (err) {
       next(err);
@@ -212,7 +240,7 @@ export function createApiRouter(
   router.post('/auth/logout', async (req, res, next) => {
     try {
       await destroySession(db, req, res);
-      const logoutUrl = await buildOidcLogoutUrl();
+      const logoutUrl = await buildOidcLogoutUrl(req);
       res.json({ ok: true, logoutUrl });
     } catch (err) {
       next(err);
@@ -222,33 +250,79 @@ export function createApiRouter(
   // All routes below require authentication
   router.use(requireAuth);
 
+  // Real-time Server-Sent Events stream for instant IMAP IDLE push
+  router.get('/events', (req: AuthedRequest, res) => {
+    const unsub = subscribeUserEvents(req.user!.id, res);
+    req.on('close', unsub);
+  });
+
   router.get('/auth/me', async (req: AuthedRequest, res: Response, next) => {
     try {
       const user = req.user!;
-      if (getAppBridgeOrigin() && user.oidc_sub) {
-        const bridgeSync = await syncBridgeMailboxesForUser(db, user);
-        if (bridgeSync.ok && bridgeSync.added > 0) {
-          void imapWorker.syncUserAccounts(user.id).catch(() => {});
-        }
+      const oidcActive =
+        config.cloudron.oidc.enabled ||
+        Boolean((process.env.CLOUDRON_OIDC_ISSUER || process.env.CLOUDRON_OIDC_DISCOVERY_URL) && process.env.CLOUDRON_OIDC_CLIENT_ID);
+
+      let bridgeSync: Awaited<ReturnType<typeof syncBridgeMailboxesForUser>> | null = null;
+      if (getAppBridgeOrigin() && (oidcActive || user.oidc_sub)) {
+        bridgeSync = await syncBridgeMailboxesForUser(db, user, {
+          userDisplayName: user.display_name,
+        });
       }
 
-      const accountsRes = await db.query(
-        `SELECT id, label, email_address, is_cloudron_default, is_primary,
-                auth_mode, aliases_json, enabled, last_synced_at, last_error
+      const accountsRes = await db.query<{
+        id: string;
+        label: string;
+        email_address: string;
+        imap_host: string;
+        is_cloudron_default: boolean;
+        is_primary: boolean;
+        auth_mode: string;
+        aliases_json: unknown;
+        identities_json: unknown;
+        sync_spam_acl: boolean;
+        enabled: boolean;
+        last_synced_at: string | null;
+        last_error: string | null;
+      }>(
+        `SELECT id, label, email_address, imap_host, is_cloudron_default, is_primary,
+                auth_mode, aliases_json, identities_json, sync_spam_acl,
+                enabled, last_synced_at, last_error
          FROM mail_accounts
          WHERE user_id = $1
          ORDER BY is_primary DESC, is_cloudron_default DESC, created_at ASC`,
         [user.id]
       );
+
+      const hasUnsyncedAccounts = accountsRes.rows.some(
+        (r) => r.enabled && Boolean(r.imap_host || r.is_cloudron_default) && !r.last_synced_at
+      );
+      if ((bridgeSync?.ok && (bridgeSync.added > 0 || bridgeSync.hasUnsyncedAccounts)) || hasUnsyncedAccounts) {
+        imapWorker.triggerUserSync(user.id);
+      }
+
+      let needsOidcReauth = Boolean(bridgeSync?.needsOidcReauth);
+      if (!bridgeSync && oidcActive && getAppBridgeOrigin()) {
+        const tokenStatus = await getUserOidcTokenStatus(db, user.id).catch(() => ({
+          needsReauth: false,
+        }));
+        needsOidcReauth = tokenStatus.needsReauth;
+      }
+
       res.json({
         user,
-        accounts: accountsRes.rows,
+        accounts: accountsRes.rows.map(({ imap_host: _h, ...rest }) => rest),
         cloudron: {
           isCloudron: config.cloudron.isCloudron,
-          oidcEnabled: config.cloudron.oidc.enabled,
+          oidcEnabled: oidcActive,
           providerName: config.cloudron.oidc.providerName,
           imapEnabled: config.cloudron.imap.enabled,
           smtpEnabled: config.cloudron.smtp.enabled,
+          needsOidcReauth,
+          bridgeActive: Boolean(bridgeSync?.ok),
+          bridgeError: bridgeSync && !bridgeSync.ok ? bridgeSync.error : undefined,
+          sieveEnabled: Boolean(config.cloudron.email.sieveHost || process.env.CLOUDRON_EMAIL_SIEVE_SERVER),
+          contactsEnabled: Boolean(config.cloudron.contactsOrigin),
           emailAddon: {
             enabled: config.cloudron.email.enabled,
             domain: config.cloudron.email.domain,
@@ -273,8 +347,13 @@ export function createApiRouter(
     try {
       await bubbleUpWorker.processDue();
       const userId = req.user!.id;
+      const accountId = String(req.query.accountId || '').trim();
+      const filterAccount = Boolean(accountId && accountId !== 'all');
 
-      const [screenerRes, countsRes, pixelsRes] = await Promise.all([
+      const threadParams: unknown[] = filterAccount ? [userId, accountId] : [userId];
+      const threadWhere = filterAccount ? 'user_id = $1 AND account_id = $2' : 'user_id = $1';
+
+      const [screenerRes, countsRes, pixelsRes, perAccountRes] = await Promise.all([
         db.query<{ count: string }>(
           `SELECT COUNT(*)::text AS count FROM senders WHERE user_id = $1 AND status = 'pending'`,
           [userId]
@@ -286,6 +365,7 @@ export function createApiRouter(
           paper_trail_total: string;
           reply_later_count: string;
           set_aside_count: string;
+          waiting_on_count: string;
           bubble_up_scheduled_count: string;
           bubbled_up_count: string;
         }>(
@@ -296,13 +376,29 @@ export function createApiRouter(
              COUNT(*) FILTER (WHERE box = 'paper_trail')::text AS paper_trail_total,
              COUNT(*) FILTER (WHERE is_reply_later = TRUE)::text AS reply_later_count,
              COUNT(*) FILTER (WHERE is_set_aside = TRUE)::text AS set_aside_count,
+             COUNT(*) FILTER (WHERE is_waiting_on = TRUE)::text AS waiting_on_count,
              COUNT(*) FILTER (WHERE bubble_up_at IS NOT NULL AND bubble_up_at > NOW())::text AS bubble_up_scheduled_count,
              COUNT(*) FILTER (WHERE bubbled_up = TRUE AND is_ignored = FALSE)::text AS bubbled_up_count
-           FROM threads WHERE user_id = $1`,
-          [userId]
+           FROM threads WHERE ${threadWhere}`,
+          threadParams
         ),
         db.query<{ total: string }>(
-          `SELECT COALESCE(SUM(spy_pixels_blocked_total), 0)::text AS total FROM threads WHERE user_id = $1`,
+          `SELECT COALESCE(SUM(spy_pixels_blocked_total), 0)::text AS total FROM threads WHERE ${threadWhere}`,
+          threadParams
+        ),
+        db.query<{
+          account_id: string;
+          mailbox_email: string;
+          imbox_unseen: number;
+          total_count: number;
+        }>(
+          `SELECT account_id,
+                  MAX(mailbox_email) AS mailbox_email,
+                  COUNT(*) FILTER (WHERE box = 'imbox' AND is_seen = FALSE AND is_ignored = FALSE AND (bubble_up_at IS NULL OR bubble_up_at <= NOW()))::int AS imbox_unseen,
+                  COUNT(*) FILTER (WHERE box != 'blocked')::int AS total_count
+           FROM threads
+           WHERE user_id = $1 AND account_id IS NOT NULL
+           GROUP BY account_id`,
           [userId]
         ),
       ]);
@@ -316,9 +412,16 @@ export function createApiRouter(
         paperTrailTotal: Number(c?.paper_trail_total || 0),
         replyLaterCount: Number(c?.reply_later_count || 0),
         setAsideCount: Number(c?.set_aside_count || 0),
+        waitingOnCount: Number(c?.waiting_on_count || 0),
         bubbleUpScheduledCount: Number(c?.bubble_up_scheduled_count || 0),
         bubbledUpCount: Number(c?.bubbled_up_count || 0),
         spyPixelsBlockedTotal: Number(pixelsRes.rows[0]?.total || 0),
+        perAccount: perAccountRes.rows.map((r) => ({
+          accountId: r.account_id,
+          email: r.mailbox_email,
+          imboxUnseen: Number(r.imbox_unseen || 0),
+          totalCount: Number(r.total_count || 0),
+        })),
       });
     } catch (err) {
       next(err);
@@ -352,13 +455,17 @@ export function createApiRouter(
           const msgRes = await db.query<{
             id: string;
             thread_id: string;
+            mailbox_email: string;
             subject: string;
             snippet: string;
             html_sanitized: string;
             spy_pixels_blocked: unknown;
+            unsubscribe_url: string | null;
+            unsubscribe_mailto: string | null;
             received_at: string;
           }>(
-            `SELECT id, thread_id, subject, snippet, html_sanitized, spy_pixels_blocked, received_at
+            `SELECT id, thread_id, mailbox_email, subject, snippet, html_sanitized, spy_pixels_blocked,
+                    unsubscribe_url, unsubscribe_mailto, received_at
              FROM messages
              WHERE user_id = $1 AND from_email = $2
              ORDER BY received_at DESC LIMIT 1`,
@@ -401,6 +508,12 @@ export function createApiRouter(
         return;
       }
 
+      const prevRes = await db.query<{ status: SenderStatus }>(
+        `SELECT status FROM senders WHERE id = $1 AND user_id = $2`,
+        [senderId, userId]
+      );
+      const prevStatus = prevRes.rows[0]?.status;
+
       const senderRes = await db.query<{ id: string; email: string }>(
         `UPDATE senders
          SET status = $1, screened_at = NOW(), updated_at = NOW()
@@ -426,6 +539,35 @@ export function createApiRouter(
         [decision, userId, senderEmail]
       );
 
+      // Best-effort Cloudron SpamAssassin IMAP move & App Bridge blocklist sync
+      if (decision === 'blocked') {
+        void imapWorker.moveSenderMessagesOnImap(userId, senderEmail, 'spam').catch(() => {});
+        if (getAppBridgeOrigin()) {
+          void (async () => {
+            const accs = await db.query<{ email_address: string }>(
+              `SELECT email_address FROM mail_accounts
+               WHERE user_id = $1 AND auth_mode = 'cloudron_oidc' AND sync_spam_acl = TRUE`,
+              [userId]
+            );
+            for (const row of accs.rows) {
+              const [name, domain] = row.email_address.split('@');
+              if (!name || !domain) continue;
+              const current = await getMailboxSpamBlocklistFromBridge(db, userId, name, domain).catch(
+                () => null
+              );
+              if (current && !current.includes(senderEmail.toLowerCase())) {
+                await setMailboxSpamBlocklistOnBridge(db, userId, name, domain, [
+                  ...current,
+                  senderEmail.toLowerCase(),
+                ]).catch(() => {});
+              }
+            }
+          })();
+        }
+      } else if (prevStatus === 'blocked' && decision === 'imbox') {
+        void imapWorker.moveSenderMessagesOnImap(userId, senderEmail, 'inbox').catch(() => {});
+      }
+
       res.json({ ok: true, senderId, decision });
     } catch (err) {
       next(err);
@@ -444,7 +586,7 @@ export function createApiRouter(
       }
 
       const rows = await db.query(
-        `SELECT s.id, s.email, s.name, s.domain, s.status, s.avatar_color, s.notes, s.screened_at,
+        `SELECT s.id, s.email, s.name, s.domain, s.status, s.avatar_color, s.notes, s.is_bundled, s.screened_at,
                 (SELECT COUNT(*)::int FROM messages m WHERE m.user_id = s.user_id AND m.from_email = s.email) AS message_count
          FROM senders s
          ${where}
@@ -457,11 +599,87 @@ export function createApiRouter(
     }
   });
 
+  router.get('/senders/:senderId/dossier', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { senderId } = req.params;
+
+      const senderRes = await db.query<{
+        id: string;
+        email: string;
+        name: string;
+        domain: string;
+        status: SenderStatus;
+        avatar_color: string;
+        notes: string;
+        is_bundled: boolean;
+        screened_at: string | null;
+      }>(
+        `SELECT s.id, s.email, s.name, s.domain, s.status, s.avatar_color, s.notes, s.is_bundled, s.screened_at
+         FROM senders s
+         WHERE s.id = $1 AND s.user_id = $2`,
+        [senderId, userId]
+      );
+      if (senderRes.rows.length === 0) {
+        res.status(404).json({ error: 'Absender nicht gefunden' });
+        return;
+      }
+
+      const sender = senderRes.rows[0];
+      const [threadsRes, attsRes, statsRes] = await Promise.all([
+        db.query(
+          `SELECT id, subject, snippet, box, is_seen, is_golden, is_waiting_on, last_message_at, message_count, has_attachments
+           FROM threads
+           WHERE user_id = $1 AND LOWER(primary_sender_email) = LOWER($2)
+           ORDER BY last_message_at DESC
+           LIMIT 25`,
+          [userId, sender.email]
+        ),
+        db.query(
+          `SELECT a.id, a.filename, a.content_type, a.size_bytes, a.thread_id, a.message_id,
+                  t.subject AS thread_subject, m.received_at
+           FROM attachments a
+           JOIN messages m ON m.id = a.message_id
+           JOIN threads t ON t.id = a.thread_id
+           WHERE a.user_id = $1 AND LOWER(m.from_email) = LOWER($2)
+           ORDER BY m.received_at DESC
+           LIMIT 25`,
+          [userId, sender.email]
+        ),
+        db.query<{
+          message_count: number;
+          thread_count: number;
+          spy_pixels_blocked_total: number;
+        }>(
+          `SELECT
+             (SELECT COUNT(*)::int FROM messages m WHERE m.user_id = $1 AND LOWER(m.from_email) = LOWER($2)) AS message_count,
+             (SELECT COUNT(*)::int FROM threads t WHERE t.user_id = $1 AND LOWER(t.primary_sender_email) = LOWER($2)) AS thread_count,
+             (SELECT COALESCE(SUM(t.spy_pixels_blocked_total), 0)::int FROM threads t WHERE t.user_id = $1 AND LOWER(t.primary_sender_email) = LOWER($2)) AS spy_pixels_blocked_total`,
+          [userId, sender.email]
+        ),
+      ]);
+
+      const stats = statsRes.rows[0] || {
+        message_count: 0,
+        thread_count: 0,
+        spy_pixels_blocked_total: 0,
+      };
+      res.json({
+        sender: { ...sender, message_count: stats.message_count },
+        threads: threadsRes.rows,
+        attachments: attsRes.rows,
+        stats,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.patch('/senders/:senderId', async (req: AuthedRequest, res, next) => {
     try {
       const userId = req.user!.id;
       const { senderId } = req.params;
-      const { status, notes, name } = req.body || {};
+      const { status, notes, name, is_bundled } = req.body || {};
 
       const existing = await db.query<{ email: string }>(
         `SELECT email FROM senders WHERE id = $1 AND user_id = $2`,
@@ -494,6 +712,12 @@ export function createApiRouter(
           [name, senderId, userId]
         );
       }
+      if (typeof is_bundled === 'boolean') {
+        await db.query(
+          `UPDATE senders SET is_bundled = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3`,
+          [is_bundled, senderId, userId]
+        );
+      }
 
       res.json({ ok: true });
     } catch (err) {
@@ -510,9 +734,15 @@ export function createApiRouter(
       const userId = req.user!.id;
       const box = String(req.query.box || 'imbox');
       const q = String(req.query.q || '').trim();
+      const accountId = String(req.query.accountId || '').trim();
 
       const params: unknown[] = [userId];
       const conditions: string[] = ['t.user_id = $1'];
+
+      if (accountId && accountId !== 'all') {
+        params.push(accountId);
+        conditions.push(`t.account_id = $${params.length}`);
+      }
 
       if (box === 'imbox') {
         conditions.push(
@@ -526,6 +756,8 @@ export function createApiRouter(
         conditions.push(`t.is_reply_later = TRUE`);
       } else if (box === 'set_aside') {
         conditions.push(`t.is_set_aside = TRUE`);
+      } else if (box === 'waiting_on') {
+        conditions.push(`t.is_waiting_on = TRUE`);
       } else if (box === 'bubble_up') {
         conditions.push(`(t.bubble_up_at IS NOT NULL OR t.bubbled_up = TRUE)`);
       } else if (box === 'sent') {
@@ -556,10 +788,14 @@ export function createApiRouter(
           ? 't.is_golden DESC, t.bubbled_up DESC, t.last_message_at DESC'
           : box === 'bubble_up'
           ? 't.bubbled_up DESC, COALESCE(t.bubble_up_at, t.last_message_at) ASC'
+          : box === 'waiting_on'
+          ? 'COALESCE(t.waiting_since, t.last_message_at) ASC'
           : 't.last_message_at DESC';
 
       const threadsRes = await db.query<{
         id: string;
+        account_id: string | null;
+        mailbox_email: string;
         subject: string;
         original_subject: string;
         snippet: string;
@@ -569,6 +805,8 @@ export function createApiRouter(
         is_set_aside: boolean;
         is_ignored: boolean;
         is_golden: boolean;
+        is_waiting_on: boolean;
+        waiting_since: string | null;
         bubble_up_at: string | null;
         bubbled_up: boolean;
         last_message_at: string;
@@ -579,16 +817,20 @@ export function createApiRouter(
         primary_sender_name: string;
         avatar_color: string | null;
         sender_id: string | null;
+        sender_bundled: boolean;
+        unsubscribe_url: string | null;
         note_count: number;
         steps_total: number;
         steps_done: number;
       }>(
-        `SELECT t.id, t.subject, t.original_subject, t.snippet, t.box,
+        `SELECT t.id, t.account_id, t.mailbox_email, t.subject, t.original_subject, t.snippet, t.box,
                 t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored, t.is_golden,
+                t.is_waiting_on, t.waiting_since,
                 t.bubble_up_at, t.bubbled_up, t.last_message_at, t.message_count,
                 t.has_attachments, t.spy_pixels_blocked_total,
                 t.primary_sender_email, t.primary_sender_name,
-                s.avatar_color, s.id AS sender_id,
+                s.avatar_color, s.id AS sender_id, COALESCE(s.is_bundled, FALSE) AS sender_bundled,
+                (SELECT m.unsubscribe_url FROM messages m WHERE m.thread_id = t.id AND m.unsubscribe_url IS NOT NULL ORDER BY m.received_at DESC LIMIT 1) AS unsubscribe_url,
                 (SELECT COUNT(*)::int FROM notes n WHERE n.thread_id = t.id) AS note_count,
                 (SELECT COUNT(*)::int FROM thread_steps ts WHERE ts.thread_id = t.id) AS steps_total,
                 (SELECT COUNT(*)::int FROM thread_steps ts WHERE ts.thread_id = t.id AND ts.completed = TRUE) AS steps_done
@@ -609,9 +851,11 @@ export function createApiRouter(
               html_sanitized: string;
               text_body: string;
               spy_pixels_blocked: unknown;
+              unsubscribe_url: string | null;
+              unsubscribe_mailto: string | null;
               received_at: string;
             }>(
-              `SELECT id, html_sanitized, text_body, spy_pixels_blocked, received_at
+              `SELECT id, html_sanitized, text_body, spy_pixels_blocked, unsubscribe_url, unsubscribe_mailto, received_at
                FROM messages WHERE thread_id = $1 ORDER BY received_at DESC LIMIT 1`,
               [t.id]
             );
@@ -649,7 +893,8 @@ export function createApiRouter(
       const { id } = req.params;
 
       const threadRes = await db.query(
-        `SELECT t.*, s.id AS sender_id, s.status AS sender_status, s.avatar_color, s.notes AS sender_notes
+        `SELECT t.*, s.id AS sender_id, s.status AS sender_status, s.avatar_color, s.notes AS sender_notes,
+                COALESCE(s.is_bundled, FALSE) AS sender_bundled
          FROM threads t
          LEFT JOIN senders s ON s.user_id = t.user_id AND LOWER(s.email) = LOWER(t.primary_sender_email)
          WHERE t.id = $1 AND t.user_id = $2`,
@@ -663,9 +908,11 @@ export function createApiRouter(
 
       const [messagesRes, attachmentsRes, notesRes, clipsRes, stepsRes] = await Promise.all([
         db.query(
-          `SELECT id, thread_id, sender_id, rfc_message_id, in_reply_to, from_email, from_name,
+          `SELECT id, thread_id, sender_id, account_id, mailbox_email, delivered_to,
+                  rfc_message_id, in_reply_to, from_email, from_name,
                   to_addresses, cc_addresses, subject, html_sanitized, text_body, snippet,
-                  direction, spy_pixels_blocked, has_remote_images, reactions, received_at
+                  direction, spy_pixels_blocked, has_remote_images, unsubscribe_url, unsubscribe_mailto,
+                  reactions, received_at
            FROM messages
            WHERE thread_id = $1 AND user_id = $2
            ORDER BY received_at ASC`,
@@ -736,6 +983,10 @@ export function createApiRouter(
       if (typeof body.is_set_aside === 'boolean') assign('is_set_aside', body.is_set_aside);
       if (typeof body.is_ignored === 'boolean') assign('is_ignored', body.is_ignored);
       if (typeof body.is_golden === 'boolean') assign('is_golden', body.is_golden);
+      if (typeof body.is_waiting_on === 'boolean') {
+        assign('is_waiting_on', body.is_waiting_on);
+        assign('waiting_since', body.is_waiting_on ? new Date().toISOString() : null);
+      }
       if (body.bubble_up_at !== undefined) {
         assign('bubble_up_at', body.bubble_up_at ? new Date(body.bubble_up_at).toISOString() : null);
         if (body.bubble_up_at) {
@@ -769,6 +1020,15 @@ export function createApiRouter(
       if (updated.rows.length === 0) {
         res.status(404).json({ error: 'Thread nicht gefunden' });
         return;
+      }
+
+      if (typeof body.is_seen === 'boolean' || typeof body.is_golden === 'boolean') {
+        void imapWorker
+          .syncThreadFlagsToImap(userId, String(id), {
+            is_seen: typeof body.is_seen === 'boolean' ? body.is_seen : undefined,
+            is_golden: typeof body.is_golden === 'boolean' ? body.is_golden : undefined,
+          })
+          .catch(() => {});
       }
 
       res.json({ thread: updated.rows[0] });
@@ -806,6 +1066,10 @@ export function createApiRouter(
       if (typeof patch.is_set_aside === 'boolean') assign('is_set_aside', patch.is_set_aside);
       if (typeof patch.is_ignored === 'boolean') assign('is_ignored', patch.is_ignored);
       if (typeof patch.is_golden === 'boolean') assign('is_golden', patch.is_golden);
+      if (typeof patch.is_waiting_on === 'boolean') {
+        assign('is_waiting_on', patch.is_waiting_on);
+        assign('waiting_since', patch.is_waiting_on ? new Date().toISOString() : null);
+      }
       if (typeof patch.box === 'string') assign('box', patch.box);
       if (patch.bubble_up_at !== undefined) {
         assign(
@@ -1055,17 +1319,82 @@ export function createApiRouter(
         const textBody = String(req.body?.body || '').trim();
         const threadId = req.body?.threadId ? String(req.body.threadId) : undefined;
         const inReplyTo = req.body?.inReplyTo ? String(req.body.inReplyTo) : undefined;
-        const fromAccountId = req.body?.fromAccountId ? String(req.body.fromAccountId) : undefined;
+        let fromAccountId = req.body?.fromAccountId ? String(req.body.fromAccountId) : undefined;
+        const requestedFromAddress = req.body?.fromAddress
+          ? String(req.body.fromAddress).trim().toLowerCase()
+          : undefined;
+        const requestedFromName = req.body?.fromName ? String(req.body.fromName).trim() : undefined;
         const clearReplyLater =
           req.body?.clearReplyLater === true || req.body?.clearReplyLater === 'true';
+        const markWaitingOn =
+          req.body?.markWaitingOn === true || req.body?.markWaitingOn === 'true';
+        const followUpDays = Math.max(0, Math.min(90, Number(req.body?.followUpDays || 0) || 0));
 
         if (to.length === 0) {
           res.status(400).json({ error: 'Bitte mindestens eine Empfänger-Adresse angeben.' });
           return;
         }
 
-        const fullText = user.signature
-          ? `${textBody}\n\n--\n${user.signature}`
+        // Inspect user accounts to resolve matching identity/signature & auto-match account if fromAddress is given
+        const accsRes = await db.query<{
+          id: string;
+          email_address: string;
+          aliases_json: unknown;
+          identities_json: unknown;
+          is_primary: boolean;
+        }>(
+          `SELECT id, email_address, aliases_json, identities_json, is_primary
+           FROM mail_accounts WHERE user_id = $1 AND enabled = TRUE
+           ORDER BY is_primary DESC, is_cloudron_default DESC, created_at ASC`,
+          [user.id]
+        );
+
+        let selectedAcc = fromAccountId
+          ? accsRes.rows.find((a) => a.id === fromAccountId)
+          : undefined;
+
+        if (!selectedAcc && requestedFromAddress) {
+          selectedAcc = accsRes.rows.find((a) => {
+            const aliases = Array.isArray(a.aliases_json) ? a.aliases_json.map(String) : [];
+            const ids = Array.isArray(a.identities_json)
+              ? (a.identities_json as AccountIdentity[])
+              : [];
+            return isAddressAllowedForAccount(requestedFromAddress, a.email_address, aliases, ids);
+          });
+          if (selectedAcc) fromAccountId = selectedAcc.id;
+        }
+        if (!selectedAcc && accsRes.rows.length > 0) {
+          selectedAcc = accsRes.rows[0];
+          fromAccountId = selectedAcc.id;
+        }
+
+        let effectiveSignature = user.signature || '';
+        let effectiveDisplayName = requestedFromName || user.display_name;
+        let effectiveFromAddress = requestedFromAddress || user.email;
+
+        if (selectedAcc) {
+          const ids = Array.isArray(selectedAcc.identities_json)
+            ? (selectedAcc.identities_json as AccountIdentity[])
+            : [];
+          const lookupAddr = requestedFromAddress || selectedAcc.email_address.toLowerCase();
+          const matchedId =
+            ids.find((i) => i.email?.toLowerCase() === lookupAddr) ||
+            ids.find((i) => i.isDefault) ||
+            ids.find((i) => i.isPrimary);
+          if (matchedId) {
+            if (matchedId.signature) effectiveSignature = matchedId.signature;
+            if (!requestedFromName && matchedId.displayName) {
+              effectiveDisplayName = matchedId.displayName;
+            }
+          }
+          if (!requestedFromAddress) {
+            effectiveFromAddress =
+              matchedId?.email || selectedAcc.email_address.toLowerCase() || user.email;
+          }
+        }
+
+        const fullText = effectiveSignature
+          ? `${textBody}\n\n--\n${effectiveSignature}`
           : textBody;
         const htmlBody = formatComposedTextToHtml(fullText);
 
@@ -1079,7 +1408,7 @@ export function createApiRouter(
         const sendResult = await sendOutboundEmail(db, {
           userId: user.id,
           fromAccountId,
-          from: { name: user.display_name, address: user.email },
+          from: { name: effectiveDisplayName, address: effectiveFromAddress },
           to,
           cc,
           subject,
@@ -1089,7 +1418,10 @@ export function createApiRouter(
           attachments,
         });
 
-        const sentFromAddress = sendResult.fromAddress || user.email;
+        const sentFromAddress = sendResult.fromAddress || effectiveFromAddress || user.email;
+        const sentFromName = sendResult.fromName || effectiveDisplayName || user.display_name;
+        const mailboxEmail = selectedAcc?.email_address.toLowerCase() || sentFromAddress;
+        const accountIdForThread = sendResult.accountId || selectedAcc?.id || null;
         let targetThreadId = threadId;
         let worldPostId: string | undefined;
 
@@ -1099,22 +1431,27 @@ export function createApiRouter(
           const snippet = stripHtmlToSnippet(htmlBody);
           await db.query(
             `INSERT INTO messages (
-               id, user_id, thread_id, rfc_message_id, in_reply_to,
+               id, user_id, thread_id, account_id, mailbox_email, delivered_to,
+               rfc_message_id, in_reply_to,
                from_email, from_name, to_addresses, cc_addresses, subject,
                html_raw, html_sanitized, text_body, snippet, direction, received_at
              ) VALUES (
-               $1, $2, $3, $4, $5,
-               $6, $7, $8::jsonb, $9::jsonb, $10,
-               $11, $12, $13, $14, 'outbound', NOW()
+               $1, $2, $3, $4, $5, $6,
+               $7, $8,
+               $9, $10, $11::jsonb, $12::jsonb, $13,
+               $14, $15, $16, $17, 'outbound', NOW()
              )`,
             [
               messageId,
               user.id,
               targetThreadId,
+              accountIdForThread,
+              mailboxEmail,
+              sentFromAddress,
               sendResult.messageId,
               inReplyTo || null,
               sentFromAddress,
-              user.display_name,
+              sentFromName,
               JSON.stringify(to),
               JSON.stringify(cc),
               subject,
@@ -1148,15 +1485,28 @@ export function createApiRouter(
                has_attachments = has_attachments OR $2,
                is_seen = TRUE,
                is_reply_later = CASE WHEN $3 THEN FALSE ELSE is_reply_later END,
+               account_id = COALESCE(account_id, $6),
+               mailbox_email = CASE WHEN mailbox_email = '' THEN $7 ELSE mailbox_email END,
                updated_at = NOW()
              WHERE id = $4 AND user_id = $5`,
-            [snippet, attachments.length > 0, clearReplyLater, targetThreadId, user.id]
+            [
+              snippet,
+              attachments.length > 0,
+              clearReplyLater,
+              targetThreadId,
+              user.id,
+              accountIdForThread,
+              mailboxEmail,
+            ]
           );
         } else {
           const ingested = await ingestEmail(db, {
             userId: user.id,
+            accountId: accountIdForThread,
+            mailboxEmail,
+            deliveredTo: sentFromAddress,
             rfcMessageId: sendResult.messageId,
-            from: { name: user.display_name, address: sentFromAddress },
+            from: { name: sentFromName, address: sentFromAddress },
             to,
             cc,
             subject,
@@ -1171,11 +1521,72 @@ export function createApiRouter(
           worldPostId = ingested.worldPostId;
         }
 
+        // Collect recipients into local address autocomplete (excluding user's own addresses)
+        const selfSet = new Set<string>([user.email.toLowerCase()]);
+        for (const a of accsRes.rows) {
+          selfSet.add(a.email_address.toLowerCase());
+          if (Array.isArray(a.aliases_json)) {
+            for (const al of a.aliases_json) selfSet.add(String(al).toLowerCase());
+          }
+        }
+        for (const recip of [...to, ...cc]) {
+          const addr = recip.address.trim().toLowerCase();
+          if (!addr.includes('@') || selfSet.has(addr) || addr.startsWith('world@')) continue;
+          await db
+            .query(
+              `INSERT INTO collected_contacts (user_id, email, name, send_count, last_used_at)
+               VALUES ($1, $2, $3, 1, NOW())
+               ON CONFLICT (user_id, email)
+               DO UPDATE SET
+                 send_count = collected_contacts.send_count + 1,
+                 name = CASE WHEN EXCLUDED.name != '' THEN EXCLUDED.name ELSE collected_contacts.name END,
+                 last_used_at = NOW()`,
+              [user.id, addr, (recip.name || '').trim()]
+            )
+            .catch(() => {});
+        }
+
+        // Copy sent mail to mailbox's IMAP \Sent folder asynchronously
+        if (sendResult.deliveredVia === 'smtp' && sendResult.accountId && sendResult.rawMime) {
+          void imapWorker
+            .appendSentMessage(sendResult.accountId, user.id, sendResult.rawMime)
+            .catch(() => {});
+        }
+
+        if (markWaitingOn && targetThreadId) {
+          const followUpIso =
+            followUpDays > 0
+              ? new Date(Date.now() + followUpDays * 24 * 60 * 60 * 1000).toISOString()
+              : null;
+          if (followUpIso) {
+            await db.query(
+              `UPDATE threads
+               SET is_waiting_on = TRUE,
+                   waiting_since = NOW(),
+                   bubble_up_at = $1,
+                   bubbled_up = FALSE,
+                   updated_at = NOW()
+               WHERE id = $2 AND user_id = $3`,
+              [followUpIso, targetThreadId, user.id]
+            );
+          } else {
+            await db.query(
+              `UPDATE threads
+               SET is_waiting_on = TRUE,
+                   waiting_since = NOW(),
+                   updated_at = NOW()
+               WHERE id = $1 AND user_id = $2`,
+              [targetThreadId, user.id]
+            );
+          }
+        }
+
         res.json({
           ok: true,
           threadId: targetThreadId,
           worldPostId,
           deliveredVia: sendResult.deliveredVia,
+          fromAddress: sentFromAddress,
           warning: sendResult.warning,
         });
       } catch (err) {
@@ -1183,6 +1594,135 @@ export function createApiRouter(
       }
     }
   );
+
+  // =========================================================================
+  // CONTACTS AUTOCOMPLETE (Collected Contacts + Approved Senders + Cloudron Contacts)
+  // =========================================================================
+  router.get('/contacts/suggest', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const q = String(req.query.q || '').trim().toLowerCase();
+      const pattern = `%${q}%`;
+
+      const [collectedRes, sendersRes] = await Promise.all([
+        db.query<{ email: string; name: string; send_count: number }>(
+          q
+            ? `SELECT email, name, send_count
+               FROM collected_contacts
+               WHERE user_id = $1 AND (LOWER(email) LIKE $2 OR LOWER(name) LIKE $2)
+               ORDER BY send_count DESC, last_used_at DESC LIMIT 12`
+            : `SELECT email, name, send_count
+               FROM collected_contacts
+               WHERE user_id = $1
+               ORDER BY send_count DESC, last_used_at DESC LIMIT 12`,
+          q ? [userId, pattern] : [userId]
+        ),
+        db.query<{ email: string; name: string }>(
+          q
+            ? `SELECT email, name
+               FROM senders
+               WHERE user_id = $1 AND status != 'blocked' AND (LOWER(email) LIKE $2 OR LOWER(name) LIKE $2)
+               ORDER BY screened_at DESC NULLS LAST, updated_at DESC LIMIT 12`
+            : `SELECT email, name
+               FROM senders
+               WHERE user_id = $1 AND status IN ('imbox', 'feed', 'paper_trail')
+               ORDER BY screened_at DESC NULLS LAST, updated_at DESC LIMIT 8`,
+          q ? [userId, pattern] : [userId]
+        ),
+      ]);
+
+      const merged = new Map<string, { email: string; name: string; source: 'collected' | 'sender' | 'cloudron' }>();
+      for (const c of collectedRes.rows) {
+        const email = c.email.trim().toLowerCase();
+        merged.set(email, { email, name: c.name || '', source: 'collected' });
+      }
+      for (const s of sendersRes.rows) {
+        const email = s.email.trim().toLowerCase();
+        if (!merged.has(email)) {
+          merged.set(email, { email, name: s.name || '', source: 'sender' });
+        }
+      }
+
+      // Optional Cloudron Contacts app integration via RFC 8693 token exchange
+      if (q && config.cloudron.contactsOrigin) {
+        try {
+          const contactsToken = await exchangeOidcTokenForResource(
+            db,
+            userId,
+            config.cloudron.contactsOrigin,
+            { scope: 'contacts' }
+          );
+          const cRes = await fetch(
+            `${config.cloudron.contactsOrigin}/api/v1/contacts?q=${encodeURIComponent(q)}`,
+            {
+              headers: { Authorization: `Bearer ${contactsToken}`, Accept: 'application/json' },
+              signal: AbortSignal.timeout(2_500),
+            }
+          );
+          if (cRes.ok) {
+            const payload = (await cRes.json()) as {
+              contacts?: Array<{ email?: string; emails?: string[]; displayName?: string; name?: string }>;
+            };
+            for (const c of payload.contacts || []) {
+              const addr = (c.email || c.emails?.[0] || '').trim().toLowerCase();
+              if (addr && !merged.has(addr)) {
+                merged.set(addr, { email: addr, name: c.displayName || c.name || '', source: 'cloudron' });
+              }
+            }
+          }
+        } catch {
+          // Contacts app optional / non-fatal
+        }
+      }
+
+      res.json({ contacts: Array.from(merged.values()).slice(0, 12) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Server-side IMAP Search (utilizes Cloudron's Apache Solr index across INBOX/Sent/Archive)
+  router.get('/search/imap', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const q = String(req.query.q || '').trim();
+      const accountId = String(req.query.accountId || '').trim();
+      if (!q) {
+        res.status(400).json({ error: 'Suchbegriff fehlt' });
+        return;
+      }
+
+      const result = await imapWorker.searchImapServer(
+        userId,
+        q,
+        accountId && accountId !== 'all' ? accountId : undefined,
+        40
+      );
+
+      let threads: unknown[] = [];
+      if (result.threadIds.length > 0) {
+        const tRes = await db.query(
+          `SELECT t.id, t.account_id, t.mailbox_email, t.subject, t.original_subject, t.snippet, t.box,
+                  t.is_seen, t.is_reply_later, t.is_set_aside, t.is_ignored, t.is_golden,
+                  t.is_waiting_on, t.waiting_since,
+                  t.bubble_up_at, t.bubbled_up, t.last_message_at, t.message_count,
+                  t.has_attachments, t.spy_pixels_blocked_total,
+                  t.primary_sender_email, t.primary_sender_name,
+                  s.avatar_color, s.id AS sender_id, COALESCE(s.is_bundled, FALSE) AS sender_bundled
+           FROM threads t
+           LEFT JOIN senders s ON s.user_id = t.user_id AND LOWER(s.email) = LOWER(t.primary_sender_email)
+           WHERE t.user_id = $1 AND t.id = ANY($2::text[])
+           ORDER BY t.last_message_at DESC`,
+          [userId, result.threadIds]
+        );
+        threads = tRes.rows;
+      }
+
+      res.json({ ok: true, synced: result.synced, threads });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Simulate an incoming email for testing Screener / Spy-Pixel Blocker / HOI World
   router.post('/messages/simulate', async (req: AuthedRequest, res, next) => {
@@ -1371,9 +1911,15 @@ export function createApiRouter(
       const userId = req.user!.id;
       const q = String(req.query.q || '').trim();
       const type = String(req.query.type || 'all');
+      const accountId = String(req.query.accountId || '').trim();
 
       const params: unknown[] = [userId];
       const conds: string[] = ['a.user_id = $1'];
+
+      if (accountId && accountId !== 'all') {
+        params.push(accountId);
+        conds.push(`m.account_id = $${params.length}`);
+      }
 
       if (q) {
         params.push(`%${q}%`);
@@ -1540,8 +2086,10 @@ export function createApiRouter(
     try {
       const accounts = await db.query(
         `SELECT id, label, email_address, imap_host, imap_port, imap_secure, imap_user,
-                smtp_host, smtp_port, smtp_secure, smtp_user, is_cloudron_default, is_primary,
-                auth_mode, aliases_json, last_synced_at, last_error, enabled
+                smtp_host, smtp_port, smtp_secure, smtp_user,
+                sieve_host, sieve_port, sieve_secure, sync_spam_acl,
+                is_cloudron_default, is_primary,
+                auth_mode, aliases_json, identities_json, last_synced_at, last_error, enabled
          FROM mail_accounts WHERE user_id = $1
          ORDER BY is_primary DESC, is_cloudron_default DESC, created_at DESC`,
         [req.user!.id]
@@ -1554,7 +2102,9 @@ export function createApiRouter(
           isCloudron: config.cloudron.isCloudron,
           databaseBackend: db.backend,
           redisConfigured: Boolean(config.redisUrl),
-          oidcEnabled: config.cloudron.oidc.enabled,
+          oidcEnabled:
+            config.cloudron.oidc.enabled ||
+            Boolean((process.env.CLOUDRON_OIDC_ISSUER || process.env.CLOUDRON_OIDC_DISCOVERY_URL) && process.env.CLOUDRON_OIDC_CLIENT_ID),
           emailAddon: {
             enabled: config.cloudron.email.enabled,
             domain: config.cloudron.email.domain,
@@ -1563,6 +2113,8 @@ export function createApiRouter(
             imapPort: config.cloudron.email.imapPort,
             smtpHost: config.cloudron.email.smtpHost,
             smtpPort: config.cloudron.email.smtpPort,
+            sieveHost: config.cloudron.email.sieveHost,
+            sievePort: config.cloudron.email.sievePort,
             discoveryApiEnabled: config.cloudron.api.enabled,
             appBridgeEnabled: Boolean(getAppBridgeOrigin()),
           },
@@ -1590,16 +2142,25 @@ export function createApiRouter(
       const user = req.user!;
       let bridgeActive = false;
       let bridgeError: string | undefined;
+      let needsOidcReauth = false;
+      let bridgeMailboxes: Array<{ email: string; aliases: string[] }> = [];
 
       if (getAppBridgeOrigin()) {
-        const bridgeSync = await syncBridgeMailboxesForUser(db, user);
+        const bridgeSync = await syncBridgeMailboxesForUser(db, user, {
+          userDisplayName: user.display_name,
+        });
         if (bridgeSync.ok) {
           bridgeActive = true;
-          if (bridgeSync.added > 0) {
-            void imapWorker.syncUserAccounts(user.id).catch(() => {});
+          bridgeMailboxes = bridgeSync.mailboxes.map((m) => ({
+            email: m.email,
+            aliases: m.aliases,
+          }));
+          if (bridgeSync.added > 0 || bridgeSync.hasUnsyncedAccounts) {
+            imapWorker.triggerUserSync(user.id);
           }
         } else {
           bridgeError = bridgeSync.error;
+          needsOidcReauth = bridgeSync.needsOidcReauth;
         }
       }
 
@@ -1611,10 +2172,12 @@ export function createApiRouter(
         is_cloudron_default: boolean;
         auth_mode: string;
         aliases_json: string[];
+        identities_json: AccountIdentity[];
         last_synced_at: string | null;
         last_error: string | null;
       }>(
-        `SELECT id, label, email_address, is_primary, is_cloudron_default, auth_mode, aliases_json, last_synced_at, last_error
+        `SELECT id, label, email_address, is_primary, is_cloudron_default, auth_mode,
+                aliases_json, identities_json, last_synced_at, last_error
          FROM mail_accounts
          WHERE user_id = $1
          ORDER BY is_primary DESC, created_at ASC`,
@@ -1627,16 +2190,43 @@ export function createApiRouter(
 
       const discovered = await discoverAssignedMailboxes(user, connectedEmails);
 
+      // Merge App Bridge mailboxes (with aliases!) + fallback discovery
+      const mergedMap = new Map<string, DiscoveredCloudronMailbox>();
+      for (const bm of bridgeMailboxes) {
+        const email = bm.email.toLowerCase();
+        const domain = email.split('@')[1] || '';
+        mergedMap.set(email, {
+          email,
+          label: email === user.email.toLowerCase() ? `${user.display_name} (${email})` : email,
+          domain,
+          ownerType: email === user.email.toLowerCase() ? 'oidc' : 'user',
+          aliases: bm.aliases,
+          connected: connectedEmails.has(email),
+        });
+      }
+      for (const dm of discovered.mailboxes) {
+        if (!mergedMap.has(dm.email)) {
+          const connectedRow = connectedRes.rows.find(
+            (c) => c.email_address.trim().toLowerCase() === dm.email
+          );
+          mergedMap.set(dm.email, {
+            ...dm,
+            aliases: Array.isArray(connectedRow?.aliases_json) ? connectedRow.aliases_json : undefined,
+          });
+        }
+      }
+
       res.json({
         emailAddonEnabled: config.cloudron.email.enabled,
         appBridgeEnabled: Boolean(getAppBridgeOrigin()),
         bridgeActive,
         bridgeError,
+        needsOidcReauth,
         domains: config.cloudron.email.domains,
         imapHost: config.cloudron.email.imapHost,
         smtpHost: config.cloudron.email.smtpHost,
         discoverySource: bridgeActive ? 'cloudron-app-bridge' : discovered.discoverySource,
-        mailboxes: discovered.mailboxes,
+        mailboxes: Array.from(mergedMap.values()),
         connectedAccounts: connectedRes.rows,
       });
     } catch (err) {
@@ -1647,17 +2237,367 @@ export function createApiRouter(
   router.post('/cloudron/mailboxes/refresh', async (req: AuthedRequest, res, next) => {
     try {
       const user = req.user!;
-      const bridgeSync = await syncBridgeMailboxesForUser(db, user);
+      const bridgeSync = await syncBridgeMailboxesForUser(db, user, {
+        userDisplayName: user.display_name,
+      });
       const imapResult = await imapWorker.syncUserAccounts(user.id);
       res.json({
         ok: bridgeSync.ok,
         bridgeMailboxes: bridgeSync.mailboxes.length,
         added: bridgeSync.added,
         bridgeError: bridgeSync.error,
+        needsOidcReauth: bridgeSync.needsOidcReauth,
         syncedMessages: imapResult.synced,
         errors: imapResult.errors,
       });
     } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // CLOUDRON MAIL POWER SUITE (Identities, Quota, Spam ACLs, ManageSieve)
+  // =========================================================================
+  async function loadOwnedAccount(userId: string, accountId: unknown) {
+    const res = await db.query<
+      DbAccountForSieve & {
+        user_id: string;
+        aliases_json: unknown;
+        identities_json: unknown;
+        sync_spam_acl: boolean;
+      }
+    >(
+      `SELECT id, user_id, email_address, imap_host, imap_user, imap_pass,
+              sieve_host, sieve_port, sieve_secure, auth_mode, is_cloudron_default,
+              aliases_json, identities_json, sync_spam_acl
+       FROM mail_accounts WHERE id = $1 AND user_id = $2 LIMIT 1`,
+      [String(accountId), userId]
+    );
+    return res.rows[0] || null;
+  }
+
+  router.put('/accounts/:accountId/identities', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+
+      const rawList = Array.isArray(req.body?.identities) ? req.body.identities : [];
+      const aliases = Array.isArray(acc.aliases_json) ? acc.aliases_json.map(String) : [];
+      const cleaned: AccountIdentity[] = [];
+
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue;
+        const obj = item as Record<string, unknown>;
+        const email = String(obj.email || '').trim().toLowerCase();
+        if (!isAddressAllowedForAccount(email, acc.email_address, aliases, [])) {
+          res.status(400).json({
+            error: `Adresse ${email} gehört nicht zu diesem Cloudron-Postfach oder seinen Aliasen.`,
+          });
+          return;
+        }
+        const isPrimary = email === acc.email_address.trim().toLowerCase();
+        const isAlias = aliases.some((a) => a.toLowerCase() === email);
+        cleaned.push({
+          id: String(obj.id || uuidv4()),
+          email,
+          displayName: String(obj.displayName || user.display_name).trim().slice(0, 120),
+          signature: String(obj.signature || '').slice(0, 2000),
+          isPrimary,
+          isDefault: Boolean(obj.isDefault),
+          source: isPrimary ? 'primary' : isAlias ? 'cloudron_alias' : 'custom',
+        });
+      }
+
+      const finalIdentities = buildMergedIdentities(
+        acc.email_address,
+        aliases,
+        cleaned,
+        user.display_name
+      );
+
+      await db.query(
+        `UPDATE mail_accounts SET identities_json = $1::jsonb WHERE id = $2 AND user_id = $3`,
+        [JSON.stringify(finalIdentities), acc.id, user.id]
+      );
+
+      res.json({ ok: true, identities: finalIdentities });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/accounts/:accountId/cloudron-status', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+
+      if (!getAppBridgeOrigin() || acc.auth_mode !== 'cloudron_oidc') {
+        res.json({
+          supported: false,
+          needsOidcReauth: false,
+          syncSpamAcl: acc.sync_spam_acl,
+          usage: null,
+          spamLearn: null,
+          allowlist: [],
+          blocklist: [],
+          autoexpunge: null,
+        });
+        return;
+      }
+
+      const [name, domain] = acc.email_address.split('@');
+      if (!name || !domain) {
+        res.json({ supported: false, needsOidcReauth: false });
+        return;
+      }
+
+      const [usageRes, learnRes, allowRes, blockRes, expungeRes] = await Promise.allSettled([
+        getMailboxUsageFromBridge(db, user.id, name, domain),
+        getMailboxSpamLearnFromBridge(db, user.id, name, domain),
+        getMailboxSpamAllowlistFromBridge(db, user.id, name, domain),
+        getMailboxSpamBlocklistFromBridge(db, user.id, name, domain),
+        getMailAutoexpungeFromBridge(db, user.id),
+      ]);
+
+      const reauthErr = [usageRes, learnRes, allowRes, blockRes, expungeRes].find(
+        (r) =>
+          r.status === 'rejected' &&
+          (r.reason as { code?: string })?.code === 'oidc_reauth_required'
+      );
+
+      res.json({
+        supported: !reauthErr,
+        needsOidcReauth: Boolean(reauthErr),
+        syncSpamAcl: acc.sync_spam_acl,
+        usage: usageRes.status === 'fulfilled' ? usageRes.value : null,
+        spamLearn: learnRes.status === 'fulfilled' ? learnRes.value : null,
+        allowlist: allowRes.status === 'fulfilled' ? allowRes.value : [],
+        blocklist: blockRes.status === 'fulfilled' ? blockRes.value : [],
+        autoexpunge: expungeRes.status === 'fulfilled' ? expungeRes.value : null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/accounts/:accountId/spam-acl', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+
+      if (typeof req.body?.syncSpamAcl === 'boolean') {
+        await db.query(
+          `UPDATE mail_accounts SET sync_spam_acl = $1 WHERE id = $2 AND user_id = $3`,
+          [req.body.syncSpamAcl, acc.id, user.id]
+        );
+      }
+
+      const [name, domain] = acc.email_address.split('@');
+      if (!getAppBridgeOrigin() || acc.auth_mode !== 'cloudron_oidc' || !name || !domain) {
+        res.status(400).json({ error: 'Cloudron App Bridge ist für dieses Postfach nicht aktiv.' });
+        return;
+      }
+
+      const allowlist = Array.isArray(req.body?.allowlist)
+        ? await setMailboxSpamAllowlistOnBridge(
+            db,
+            user.id,
+            name,
+            domain,
+            req.body.allowlist.map(String)
+          )
+        : undefined;
+
+      const blocklist = Array.isArray(req.body?.blocklist)
+        ? await setMailboxSpamBlocklistOnBridge(
+            db,
+            user.id,
+            name,
+            domain,
+            req.body.blocklist.map(String)
+          )
+        : undefined;
+
+      res.json({ ok: true, allowlist, blocklist });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/accounts/:accountId/sieve', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+
+      const folders = await imapWorker.listAccountFolders(acc.id, user.id).catch(() => []);
+
+      try {
+        const overview = await getSieveOverview(db, user.id, acc);
+        res.json({
+          ...overview,
+          folders,
+        });
+      } catch (err) {
+        res.json({
+          available: false,
+          error: err instanceof Error ? err.message : 'ManageSieve nicht erreichbar',
+          vacation: {
+            enabled: false,
+            subject: 'Abwesenheitsnotiz',
+            message: '',
+            days: 4,
+            startDate: '',
+            endDate: '',
+            addresses: [acc.email_address],
+          },
+          forwarding: { enabled: false, address: '' },
+          filters: [],
+          folders,
+        });
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/accounts/:accountId/sieve/vacation', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+      const aliases = Array.isArray(acc.aliases_json) ? acc.aliases_json.map(String) : [];
+      const payload = {
+        ...req.body,
+        addresses:
+          Array.isArray(req.body?.addresses) && req.body.addresses.length > 0
+            ? req.body.addresses
+            : [acc.email_address, ...aliases],
+      };
+      const vacation = await setSieveVacation(db, user.id, acc, payload);
+      res.json({ ok: true, vacation });
+    } catch (err) {
+      if (err instanceof SieveError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.put('/accounts/:accountId/sieve/forwarding', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+      const forwarding = await setSieveForwarding(db, user.id, acc, req.body);
+      res.json({ ok: true, forwarding });
+    } catch (err) {
+      if (err instanceof SieveError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.post('/accounts/:accountId/sieve/filters', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+      const filterInput = { ...(req.body || {}) };
+      if (Array.isArray(filterInput.actions)) {
+        const needsFolder = filterInput.actions.some(
+          (a: { type?: string; folder?: string }) =>
+            (a?.type === 'spam' || a?.type === 'delete') && !a.folder
+        );
+        if (needsFolder) {
+          const folders = await imapWorker.listAccountFolders(acc.id, user.id).catch(() => []);
+          const spamFolder = folders.find((f) => f.specialUse === 'spam')?.path || 'Spam';
+          const trashFolder = folders.find((f) => f.specialUse === 'trash')?.path || 'Trash';
+          filterInput.actions = filterInput.actions.map((a: { type?: string; folder?: string }) => {
+            if (a?.type === 'spam' && !a.folder) return { ...a, folder: spamFolder };
+            if (a?.type === 'delete' && !a.folder) return { ...a, folder: trashFolder };
+            return a;
+          });
+        }
+      }
+      const filter = await createSieveFilter(db, user.id, acc, filterInput);
+      res.status(201).json({ ok: true, filter });
+    } catch (err) {
+      if (err instanceof SieveError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.patch('/accounts/:accountId/sieve/filters/:filterId', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+      const filter = await updateSieveFilter(
+        db,
+        user.id,
+        acc,
+        String(req.params.filterId),
+        req.body || {}
+      );
+      res.json({ ok: true, filter });
+    } catch (err) {
+      if (err instanceof SieveError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.delete('/accounts/:accountId/sieve/filters/:filterId', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const acc = await loadOwnedAccount(user.id, req.params.accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'Postfach nicht gefunden' });
+        return;
+      }
+      await deleteSieveFilter(db, user.id, acc, String(req.params.filterId));
+      res.json({ ok: true });
+    } catch (err) {
+      if (err instanceof SieveError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
       next(err);
     }
   });
@@ -1838,7 +2778,10 @@ export function createApiRouter(
       }
       if (typeof body.signature === 'string') setField('signature', body.signature);
       if (body.locale === 'de' || body.locale === 'en') setField('locale', body.locale);
-      if (body.theme === 'light' || body.theme === 'dark') setField('theme', body.theme);
+      const VALID_THEMES = new Set(['light', 'nordic_sand', 'dark', 'tokyo_night', 'everforest']);
+      if (typeof body.theme === 'string' && VALID_THEMES.has(body.theme)) {
+        setField('theme', body.theme);
+      }
       if (typeof body.spy_pixel_blocking === 'boolean') {
         setField('spy_pixel_blocking', body.spy_pixel_blocking);
       }
@@ -1859,6 +2802,69 @@ export function createApiRouter(
         params
       );
       res.json({ user: updated.rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // REUSABLE SNIPPETS / TEXTBAUSTEINE
+  // =========================================================================
+  router.get('/snippets', async (req: AuthedRequest, res, next) => {
+    try {
+      const rows = await db.query(
+        `SELECT id, shortcut, title, body, created_at
+         FROM snippets
+         WHERE user_id = $1
+         ORDER BY shortcut ASC`,
+        [req.user!.id]
+      );
+      res.json({ snippets: rows.rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/snippets', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const rawShortcut = String(req.body?.shortcut || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^\/+/, '')
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+      const title = String(req.body?.title || '').trim().slice(0, 120);
+      const bodyText = String(req.body?.body || '').trim().slice(0, 4000);
+
+      if (!rawShortcut || !title || !bodyText) {
+        res.status(400).json({ error: 'Kürzel, Titel und Text sind erforderlich.' });
+        return;
+      }
+
+      const id = uuidv4();
+      const saved = await db.query(
+        `INSERT INTO snippets (id, user_id, shortcut, title, body)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, shortcut)
+         DO UPDATE SET title = EXCLUDED.title, body = EXCLUDED.body
+         RETURNING id, shortcut, title, body, created_at`,
+        [id, userId, rawShortcut, title, bodyText]
+      );
+      res.status(201).json({ snippet: saved.rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/snippets/:id', async (req: AuthedRequest, res, next) => {
+    try {
+      await db.query(`DELETE FROM snippets WHERE id = $1 AND user_id = $2`, [
+        req.params.id,
+        req.user!.id,
+      ]);
+      res.json({ ok: true });
     } catch (err) {
       next(err);
     }

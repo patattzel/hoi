@@ -10,9 +10,12 @@ import {
   Download,
   Edit3,
   FileText,
+  Filter,
   GitMerge,
+  Hourglass,
   Layers,
   ListChecks,
+  MailMinus,
   MoreHorizontal,
   Paperclip,
   Plus,
@@ -22,20 +25,28 @@ import {
   SmilePlus,
   StickyNote,
   Trash2,
+  UserRound,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { AttachmentItem, SenderStatus, ThreadDetailResponse, User } from '../types';
+import type { AttachmentItem, MailAccount, SenderStatus, ThreadDetailResponse, User } from '../types';
 import { formatBytes, formatRelativeTime, getMonogramPalette, strings } from '../i18n';
 import { api } from '../api';
+import { ComposerAssistBar } from './ComposerAssistBar';
+import { collectSendableIdentities, resolveSmartReplyIdentityKey } from '../utils/identities';
 
 const REACTION_CHOICES = ['👍', '❤️', '🔥', '✅', '👀', '🎉'] as const;
 
 interface ThreadDetailViewProps {
   detail: ThreadDetailResponse;
   user: User;
+  accounts?: MailAccount[];
   isDark: boolean;
   onBack: () => void;
+  onHideSplitDetail?: () => void;
+  onOpenSenderDossier?: (senderId: string) => void;
+  onCreateSieveFilterFromSender?: (senderEmail: string, accountId?: string | null) => void;
+  initialFocusReply?: boolean;
   onRefresh: () => void;
   onToast: (msg: string) => void;
   onQueueSend: (
@@ -43,9 +54,14 @@ interface ThreadDetailViewProps {
       to: string;
       subject: string;
       body: string;
+      fromAccountId?: string;
+      fromAddress?: string;
+      fromName?: string;
       threadId: string;
       inReplyTo?: string;
       clearReplyLater?: boolean;
+      markWaitingOn?: boolean;
+      followUpDays?: number;
       files?: File[];
     },
     successMsg: string
@@ -58,8 +74,13 @@ interface ThreadDetailViewProps {
 export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   detail,
   user,
+  accounts = [],
   isDark,
   onBack,
+  onHideSplitDetail,
+  onOpenSenderDossier,
+  onCreateSieveFilterFromSender,
+  initialFocusReply,
   onRefresh,
   onToast,
   onQueueSend,
@@ -89,10 +110,17 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   const [calQuickInput, setCalQuickInput] = useState('');
   const [importedIcsIds, setImportedIcsIds] = useState<string[]>([]);
 
+  const replyOptions = React.useMemo(() => collectSendableIdentities(accounts), [accounts]);
+  const [replyIdentityKey, setReplyIdentityKey] = useState(() =>
+    resolveSmartReplyIdentityKey(replyOptions, messages, thread)
+  );
+
   const draftKey = `hoi_reply_draft_${thread.id}`;
   const [replyBody, setReplyBody] = useState(() => localStorage.getItem(draftKey) || '');
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [markWaitingOn, setMarkWaitingOn] = useState(false);
+  const [followUpDays, setFollowUpDays] = useState(0);
 
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -101,11 +129,23 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   const moreRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    setReplyIdentityKey(resolveSmartReplyIdentityKey(replyOptions, messages, thread));
+  }, [thread.id, replyOptions, messages]);
+
+  useEffect(() => {
     setSubjectDraft(thread.subject);
     setNoteOpen(notes.length > 0);
     setStepsOpen(steps.length > 0);
     setReplyBody(localStorage.getItem(`hoi_reply_draft_${thread.id}`) || '');
-  }, [thread.id, thread.subject, notes.length, steps.length]);
+    setMarkWaitingOn(false);
+    setFollowUpDays(0);
+    if (initialFocusReply) {
+      window.setTimeout(() => {
+        replyTextareaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        replyTextareaRef.current?.focus();
+      }, 60);
+    }
+  }, [thread.id, thread.subject, notes.length, steps.length, initialFocusReply]);
 
   useEffect(() => {
     if (replyBody) localStorage.setItem(draftKey, replyBody);
@@ -121,7 +161,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
     return () => document.removeEventListener('mousedown', close);
   }, []);
 
-  // Thread shortcuts: r = reply, n = pin note, m = merge, t = Golden Ticket
+  // Thread shortcuts: r = reply, n = pin note, m = merge, t = Golden Ticket, w = Waiting on reply, i = Sender dossier
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -138,6 +178,21 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         onOpenMerge();
+      } else if (e.key === 'w' || e.key === 'W') {
+        e.preventDefault();
+        void api.patchThread(thread.id, { is_waiting_on: !thread.is_waiting_on }).then(() => {
+          onToast(
+            thread.is_waiting_on
+              ? user.locale === 'de'
+                ? 'Warten beendet'
+                : 'Cleared waiting status'
+              : t.waitingOn
+          );
+          onRefresh();
+        });
+      } else if ((e.key === 'i' || e.key === 'I') && thread.sender_id && onOpenSenderDossier) {
+        e.preventDefault();
+        onOpenSenderDossier(thread.sender_id);
       } else if (e.key === 't' || e.key === 'T') {
         e.preventDefault();
         void api.patchThread(thread.id, { is_golden: !thread.is_golden }).then(() => {
@@ -148,7 +203,19 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onOpenMerge, thread.id, thread.is_golden, onRefresh, onToast, t.goldenTicket]);
+  }, [
+    onOpenMerge,
+    onOpenSenderDossier,
+    thread.id,
+    thread.is_golden,
+    thread.is_waiting_on,
+    thread.sender_id,
+    onRefresh,
+    onToast,
+    t.goldenTicket,
+    t.waitingOn,
+    user.locale,
+  ]);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -260,20 +327,29 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
       lastInbound?.direction === 'inbound'
         ? lastInbound.from_email
         : thread.primary_sender_email;
+    const activeIdentity =
+      replyOptions.find((o) => o.key === replyIdentityKey) || replyOptions[0];
 
     const payload = {
       to: toAddress,
       subject: thread.subject.startsWith('Re:') ? thread.subject : `Re: ${thread.subject}`,
       body: replyBody,
+      fromAccountId: activeIdentity?.accountId || thread.account_id || undefined,
+      fromAddress: activeIdentity?.email || undefined,
+      fromName: activeIdentity?.displayName || undefined,
       threadId: thread.id,
       inReplyTo: lastInbound?.rfc_message_id || undefined,
       clearReplyLater: true,
+      markWaitingOn,
+      followUpDays: markWaitingOn && followUpDays > 0 ? followUpDays : undefined,
       files: replyFiles,
     };
 
     localStorage.removeItem(draftKey);
     setReplyBody('');
     setReplyFiles([]);
+    setMarkWaitingOn(false);
+    setFollowUpDays(0);
     onQueueSend(payload, user.locale === 'de' ? 'Antwort gesendet' : 'Reply sent');
   };
 
@@ -282,15 +358,50 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   const collapsedMessages =
     showAllMessages || messages.length <= 2 ? [] : messages.slice(0, messages.length - 2);
 
+  const unsubMessage = [...messages]
+    .reverse()
+    .find((m) => m.unsubscribe_url || m.unsubscribe_mailto);
+
   return (
     <div className="thread-detail-wrap">
       {/* Calm Toolbar */}
       <div className="thread-detail-toolbar">
-        <button id="btn-back" type="button" className="btn btn-sm" onClick={onBack}>
-          <ArrowLeft size={14} /> {t.back}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button id="btn-back" type="button" className="btn btn-sm" onClick={onBack}>
+            <ArrowLeft size={14} /> {t.back}
+          </button>
+          {onHideSplitDetail && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={onHideSplitDetail}
+              title={user.locale === 'de' ? 'Im Vollbild öffnen' : 'Open full reading desk'}
+            >
+              {user.locale === 'de' ? 'Vollbild' : 'Expand'}
+            </button>
+          )}
+        </div>
 
         <div className="thread-detail-actions">
+          <button
+            id="btn-waiting-on"
+            type="button"
+            className={`btn btn-sm ${thread.is_waiting_on ? 'btn-primary' : ''}`}
+            title={`${t.waitingOn} (W)`}
+            onClick={() =>
+              handlePatch(
+                { is_waiting_on: !thread.is_waiting_on },
+                thread.is_waiting_on
+                  ? user.locale === 'de'
+                    ? 'Warten beendet'
+                    : 'Cleared waiting status'
+                  : t.waitingOn
+              )
+            }
+          >
+            <Hourglass size={14} /> {t.waitingOn}
+          </button>
+
           <button
             id="btn-golden-ticket"
             type="button"
@@ -489,6 +600,23 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                     <VolumeX size={14} /> {thread.is_ignored ? t.unignoreThread : t.ignoreThread}
                   </span>
                 </button>
+                {onCreateSieveFilterFromSender && thread.primary_sender_email && (
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onCreateSieveFilterFromSender(thread.primary_sender_email, thread.account_id);
+                    }}
+                  >
+                    <span className="dropdown-item-left">
+                      <Filter size={14} />{' '}
+                      {user.locale === 'de'
+                        ? 'Server-Filter (Sieve) für Absender…'
+                        : 'Create Sieve rule for sender…'}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -562,8 +690,20 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
 
             <div className="thread-sub-meta">
               {thread.sender_id && (
-                <span>
-                  {thread.primary_sender_name} ·{' '}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{thread.primary_sender_name}</span>
+                  {onOpenSenderDossier && (
+                    <button
+                      id="btn-open-dossier"
+                      type="button"
+                      className="btn btn-xs btn-ghost"
+                      title={`${t.senderDossier} (I)`}
+                      onClick={() => onOpenSenderDossier(thread.sender_id!)}
+                    >
+                      <UserRound size={12} /> {t.senderDossier}
+                    </button>
+                  )}
+                  <span>·</span>
                   <select
                     aria-label="Absender-Regel"
                     className="sender-route-select"
@@ -577,6 +717,17 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                     <option value="pending">Zurück in Screener</option>
                   </select>
                 </span>
+              )}
+
+              {unsubMessage && (
+                <a
+                  href={unsubMessage.unsubscribe_url || unsubMessage.unsubscribe_mailto || '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="unsub-pill"
+                >
+                  <MailMinus size={12} /> {t.unsubscribe}
+                </a>
               )}
 
               {thread.bubble_up_at && (
@@ -1114,6 +1265,39 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
           >
             Liste
           </button>
+          {replyOptions.length > 1 && (
+            <div
+              style={{
+                marginLeft: 'auto',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 12,
+                color: 'var(--ink-3)',
+              }}
+            >
+              <span>{user.locale === 'de' ? 'Von:' : 'From:'}</span>
+              <select
+                className="input"
+                aria-label={user.locale === 'de' ? 'Antwort-Absender' : 'Reply sender identity'}
+                value={replyIdentityKey}
+                onChange={(e) => setReplyIdentityKey(e.target.value)}
+                style={{
+                  height: 26,
+                  padding: '2px 8px',
+                  fontSize: 12,
+                  maxWidth: 250,
+                }}
+              >
+                {replyOptions.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.email}
+                    {opt.sourceLabel ? ` (${opt.sourceLabel})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <textarea
@@ -1128,6 +1312,28 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
               triggerSendReply();
             }
           }}
+        />
+
+        <ComposerAssistBar
+          locale={user.locale}
+          currentText={replyBody}
+          onInsertText={(txt) => {
+            const ta = replyTextareaRef.current;
+            if (ta && document.activeElement === ta) {
+              const start = ta.selectionStart ?? replyBody.length;
+              const end = ta.selectionEnd ?? replyBody.length;
+              const next = replyBody.slice(0, start) + txt + replyBody.slice(end);
+              setReplyBody(next);
+            } else {
+              setReplyBody((prev) => (prev ? `${prev.replace(/\s*$/, '')}\n\n${txt}` : txt));
+            }
+          }}
+          showWaitingOption
+          markWaitingOn={markWaitingOn}
+          onToggleWaitingOn={setMarkWaitingOn}
+          followUpDays={followUpDays}
+          onChangeFollowUpDays={setFollowUpDays}
+          onToast={onToast}
         />
 
         {replyFiles.length > 0 && (
