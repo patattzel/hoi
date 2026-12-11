@@ -196,7 +196,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
       } else if (e.key === 't' || e.key === 'T') {
         e.preventDefault();
         void api.patchThread(thread.id, { is_golden: !thread.is_golden }).then(() => {
-          onToast(thread.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket);
+          onToast(thread.is_golden ? t.unpinned : t.pinned);
           onRefresh();
         });
       }
@@ -235,7 +235,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
   const handleBubblePreset = async (hoursFromNow: number, label: string) => {
     const target = new Date(Date.now() + hoursFromNow * 3600 * 1000).toISOString();
     setBubbleOpen(false);
-    await handlePatch({ bubble_up_at: target }, `Bubble Up: ${label} (aus Imbox ausgeblendet)`);
+    await handlePatch({ bubble_up_at: target }, `${t.bubbleUp} · ${label}`);
   };
 
   const handleAddNote = async (e: React.FormEvent) => {
@@ -406,15 +406,15 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
             id="btn-golden-ticket"
             type="button"
             className={`btn btn-sm ${thread.is_golden ? 'btn-gold' : ''}`}
-            title={`${t.goldenTicket} (T)`}
+            title={`${thread.is_golden ? t.unpin : t.goldenTicket} (T)`}
             onClick={() =>
               handlePatch(
                 { is_golden: !thread.is_golden },
-                thread.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket
+                thread.is_golden ? t.unpinned : t.pinned
               )
             }
           >
-            <Award size={14} /> {t.goldenTicket}
+            <Award size={14} /> {thread.is_golden ? t.unpin : t.goldenTicket}
           </button>
 
           <button
@@ -438,7 +438,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
             onClick={() =>
               handlePatch(
                 { is_set_aside: !thread.is_set_aside },
-                thread.is_set_aside ? 'Aus Zurückgestellt entfernt' : t.setAside
+                thread.is_set_aside ? 'Nicht mehr gemerkt' : t.setAside
               )
             }
           >
@@ -507,7 +507,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                       setBubbleOpen(false);
                       void handlePatch(
                         { bubble_up_at: new Date(customBubbleDate).toISOString() },
-                        'Bubble Up geplant'
+                        'Wiedervorlage geplant'
                       );
                     }}
                   >
@@ -632,14 +632,14 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
             </span>
             <span>
               {user.locale === 'de'
-                ? 'Goldenes Ticket – bleibt ganz oben in deiner Imbox.'
-                : 'Golden Ticket — elevated to the top of your Imbox.'}
+                ? 'Oben im Posteingang angeheftet.'
+                : 'Pinned to the top of your inbox.'}
             </span>
           </span>
           <button
             type="button"
             className="btn btn-xs btn-ghost"
-            onClick={() => handlePatch({ is_golden: false }, `${t.goldenTicket} entfernt`)}
+            onClick={() => handlePatch({ is_golden: false }, t.unpinned)}
           >
             <X size={12} />
           </button>
@@ -710,11 +710,11 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                     value={thread.sender_status || thread.box}
                     onChange={(e) => handleSenderRouteChange(e.target.value as SenderStatus)}
                   >
-                    <option value="imbox">Immer in Imbox</option>
-                    <option value="feed">Immer in The Feed</option>
-                    <option value="paper_trail">Immer in Paper Trail</option>
+                    <option value="imbox">{t.imbox}</option>
+                    <option value="feed">{t.feed}</option>
+                    <option value="paper_trail">{t.paperTrail}</option>
                     <option value="blocked">Blockiert</option>
-                    <option value="pending">Zurück in Screener</option>
+                    <option value="pending">{t.screener}</option>
                   </select>
                 </span>
               )}

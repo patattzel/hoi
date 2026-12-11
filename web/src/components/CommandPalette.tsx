@@ -479,7 +479,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             id="palette-search-input"
             placeholder={
               user.locale === 'de'
-                ? 'Nach Mails suchen oder direkt springen…'
+                ? 'Mails und Notizen durchsuchen…'
                 : 'Search emails or jump anywhere…'
             }
             value={query}

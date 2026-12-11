@@ -1,9 +1,10 @@
 **HOI** ist eine ruhige, selbst gehostete E-Mail- und Kalender-App für Cloudron – inspiriert von HEY.com und Fizzy, gestaltet mit viel Ruhe, klarer Typografie und konsequentem Datenschutz.
 
 ### E-Mail ohne Lärm
-- **The Screener**: Jeder neue Absender landet zuerst im Screener – du entscheidest mit einem Klick: *Imbox*, *The Feed*, *Paper Trail* oder *Blockieren*.
-- **Imbox, The Feed & Paper Trail**: Wichtige Menschen in der Imbox, Newsletter im entspannten Magazin-Feed, Belege & Quittungen sauber im Paper Trail.
-- **Workflow-Werkzeuge**: *Reply Later* + ablenkungsfreies *Focus & Reply*, *Set Aside*, zeitgesteuertes *Bubble Up*, *Golden Tickets*, Thread-Checklisten (*Steps*), *Private Notes*, *Clip It*, *Merge Threads*, globale *Files*-Ansicht & *HOI World* (Blog + RSS + Newsletter).
+- **Neue Absender** lassen sich direkt dem Posteingang, Lesestoff oder den Belegen zuordnen oder blockieren.
+- **Postrunde** zeigt neue Mails einzeln. Überspringen, merken, später antworten oder als gelesen markieren. Die letzte Entscheidung lässt sich zurücknehmen.
+- **Private Notizen** bleiben bei der Unterhaltung. Öffne den gelben Zettel, um daraus einen abhakbaren Schritt zu machen.
+- **Pinnwand** zeigt, wem du antworten möchtest, wo du auf Rückmeldung wartest und was du dir gemerkt hast.
 - **Spy-Pixel-Blocker & Image-Proxy**: Tracking-Pixel werden beim Eingang erkannt, gezählt und entfernt; externe Bilder über einen signierten Datenschutz-Proxy geladen.
 
 ### HOI Calendar
@@ -14,4 +15,4 @@
 
 ### Cloudron-Integration
 - **Cloudron OIDC (SSO mit PKCE & `offline_access`)**: Nahtlose Anmeldung mit deinem Cloudron-Benutzerkonto inkl. 2FA.
-- **100 % passwortlos (`email` + `scim` + App Bridge)**: Alle dir in Cloudron zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase werden automatisch erkannt und per OIDC Token Exchange (`urn:cloudron:mail`) ohne Passwort für IMAP (`IDLE`), SMTP & ManageSieve (Abwesenheit, Sieve-Filter, Weiterleitung, Quota & Spam-Listen) verbunden.
+- **Mit freigegebenem Token Exchange und App Bridge**: Alle dir in Cloudron zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase werden automatisch erkannt und per OIDC Token Exchange (`urn:cloudron:mail`) ohne Passwort für IMAP (`IDLE`), SMTP & ManageSieve (Abwesenheit, Sieve-Filter, Weiterleitung, Quota & Spam-Listen) verbunden.

@@ -1,3 +1,4 @@
+import { strings } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import {
   FileText,
@@ -35,6 +36,7 @@ export const SenderDossierModal: React.FC<SenderDossierModalProps> = ({
   onToast,
 }) => {
   const de = locale === 'de';
+  const t = strings[locale];
   const [dossier, setDossier] = useState<SenderDossierResponse | null>(null);
   const [notesDraft, setNotesDraft] = useState('');
   const [savingNotes, setSavingNotes] = useState(false);
@@ -205,11 +207,11 @@ export const SenderDossierModal: React.FC<SenderDossierModalProps> = ({
                   value={dossier.sender.status}
                   onChange={(e) => handleRouteChange(e.target.value as SenderStatus)}
                 >
-                  <option value="imbox">Imbox</option>
-                  <option value="feed">The Feed</option>
-                  <option value="paper_trail">Paper Trail</option>
+                  <option value="imbox">{t.imbox}</option>
+                  <option value="feed">{t.feed}</option>
+                  <option value="paper_trail">{t.paperTrail}</option>
                   <option value="blocked">{de ? 'Blockiert' : 'Blocked'}</option>
-                  <option value="pending">Screener</option>
+                  <option value="pending">{t.screener}</option>
                 </select>
               </div>
 

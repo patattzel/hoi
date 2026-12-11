@@ -1,3 +1,6 @@
+import { MailRound } from './MailRound';
+import { Pinboard } from './Pinboard';
+import { PanelsTopLeft, ArrowRight, Inbox } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
@@ -53,6 +56,7 @@ function localTodayKey(): string {
 }
 
 interface ThreadListViewProps {
+  onRefresh: () => Promise<void>;
   view: ViewMode;
   threads: ThreadSummary[];
   summary: Summary;
@@ -79,7 +83,8 @@ interface ThreadListViewProps {
 
 export const ThreadListView: React.FC<ThreadListViewProps> = ({
   view,
-  threads,
+  onRefresh,
+  threads: source,
   summary,
   accounts = [],
   activeAccountId = 'all',
@@ -102,6 +107,31 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
   onSearchImapArchive,
 }) => {
   const t = strings[locale];
+  const de = locale === 'de';
+  const [filter, setFilter] = useState<'all' | 'files' | 'notes' | 'board'>('all');
+  const [round, setRound] = useState<{queue: ThreadSummary[]; noteOnly: boolean}>();
+  const showNote = (thread: ThreadSummary) => setRound({queue: [thread], noteOnly: true});
+  const [board, setBoard] = useState<ThreadSummary[]>();
+  const [boardError, setBoardError] = useState(false);
+  const refreshBoard = () => {
+    void onRefresh().catch(() => setBoardError(true));
+  };
+  useEffect(() => {
+    if (filter !== 'board') return;
+    let live = true;
+    setBoardError(false);
+    api.threads('board', '', activeAccountId).then(result => {
+      if (live) setBoard(result.threads);
+    }).catch(() => { if (live) setBoardError(true); });
+    return () => { live = false; };
+  }, [activeAccountId, filter, source]);
+  const threads = useMemo(() => {
+    if (filter === 'board') return [];
+    if (filter === 'notes') return source.filter(th => th.note_count);
+    if (filter === 'files') return source.filter(th => th.has_attachments);
+    if (view !== 'imbox' || searchQuery) return source;
+    return [...source].sort((a,b) => Number(a.is_seen) - Number(b.is_seen));
+  }, [source, filter, view, searchQuery]);
   const [focusedIndex, setFocusedIndex] = useState(-1);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [paperOnlyWithFiles, setPaperOnlyWithFiles] = useState(false);
@@ -175,6 +205,10 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     setUnsubConfirmId(null);
   }, [view, searchQuery]);
 
+  useEffect(() => {
+    if (focusedIndex >= 0) document.querySelector('.thread-row.focused')?.scrollIntoView({block: 'nearest'});
+  }, [focusedIndex]);
+
   // Keyboard navigation in list views (j/k, Enter, x, e, l, s, t, w, i)
   useEffect(() => {
     const listModes: ViewMode[] = [
@@ -195,9 +229,14 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey) {
         return;
       }
-      if (threads.length === 0) return;
+      if (!threads.length || document.querySelector('dialog[open]') || e.defaultPrevented ||
+          (tag === 'BUTTON' && e.key === 'Enter')) return;
 
-      if (e.key === 'j' || e.key === 'ArrowDown') {
+      if (e.key === 'n' && !activeSplitThreadId && threads[focusedIndex] &&
+          (view === 'imbox' || searchQuery || !['bubble_up', 'paper_trail'].includes(view))) {
+        e.preventDefault();
+        showNote(threads[focusedIndex]);
+      } else if (e.key === 'j' || e.key === 'ArrowDown') {
         e.preventDefault();
         setFocusedIndex((i) => Math.min(threads.length - 1, i + 1));
       } else if (e.key === 'k' || e.key === 'ArrowUp') {
@@ -248,14 +287,14 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
         onQuickPatch(
           th.id,
           { is_golden: !th.is_golden },
-          th.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket
+          th.is_golden ? t.unpinned : t.pinned
         );
       }
     };
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, threads, focusedIndex, locale, onOpenThread, onQuickPatch, onOpenSenderDossier, t]);
+  }, [view, threads, focusedIndex, activeSplitThreadId, searchQuery, locale, onOpenThread, onQuickPatch, onOpenSenderDossier, t]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -282,8 +321,8 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             <h2>{t.noThreads}</h2>
             <p>
               {locale === 'de'
-                ? 'Leite Newsletter im Screener in „The Feed“ weiter, um sie hier entspannt aufgeklappt zu lesen.'
-                : 'Route newsletters to The Feed in The Screener to read them open here.'}
+                ? 'Wähle unter „Neue Absender“ für Newsletter die Option „Lesestoff“.'
+                : 'Choose Reading for newsletters under New senders.'}
             </p>
           </div>
         ) : (
@@ -745,8 +784,8 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             <BellRing size={36} color="var(--stamp)" />
             <h2>Keine Wiedervorlagen geplant</h2>
             <p>
-              Stelle beliebige Threads über „Bubble Up“ auf einen späteren Zeitpunkt – sie
-              verschwinden aus der Imbox und melden sich pünktlich zurück.
+              Stelle beliebige Threads über „Wiedervorlage“ auf einen späteren Zeitpunkt – sie
+              verschwinden aus dem Posteingang und melden sich pünktlich zurück.
             </p>
           </div>
         ) : (
@@ -781,7 +820,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                       </div>
                       <div style={{ fontSize: 12.5, color: 'var(--stamp)' }}>
                         {th.bubbled_up
-                          ? 'Jetzt aktiv in der Imbox'
+                          ? 'Jetzt aktiv im Posteingang'
                           : th.bubble_up_at
                           ? `Geplant für ${new Date(th.bubble_up_at).toLocaleString(
                               locale === 'de' ? 'de-DE' : 'en-US',
@@ -801,7 +840,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                           onQuickPatch(
                             th.id,
                             { bubble_up_at: null, bubbled_up: true, is_seen: false },
-                            'Sofort in die Imbox hochgeholt'
+                            'Sofort in den Posteingang hochgeholt'
                           )
                         }
                       >
@@ -838,9 +877,8 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
     const idx = indexMap.get(thread.id) ?? -1;
     const isFocused = idx === focusedIndex;
     const isSelected = selectedIds.includes(thread.id);
-    const initials = (thread.primary_sender_name || thread.primary_sender_email || '?')
-      .slice(0, 2)
-      .toUpperCase();
+    const names = (thread.primary_sender_name || thread.primary_sender_email || '?').trim().split(/\s+/);
+    const initials = (names.length > 1 ? names[0][0] + names.at(-1)![0] : names[0].slice(0,2)).toUpperCase();
     const stamp = getMonogramPalette(thread.primary_sender_email, isDark);
 
     const stepsTotal = thread.steps_total || 0;
@@ -885,7 +923,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
               {thread.primary_sender_name || thread.primary_sender_email}
             </span>
             {thread.is_golden && (
-              <span className="hoi-stamp" title={t.goldenTicket}>
+              <span className="hoi-stamp" title={t.pinned}>
                 <Award size={10} /> {t.goldenBadge}
               </span>
             )}
@@ -920,7 +958,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                 <span className="status-micro-pill waiting-on">{t.waitingOn}</span>
               )}
               {thread.has_attachments && <Paperclip size={12} />}
-              {(thread.note_count || 0) > 0 && <StickyNote size={12} color="var(--stamp)" />}
+
               {thread.spy_pixels_blocked_total > 0 && (
                 <span
                   title={t.spyPixelsBlocked(thread.spy_pixels_blocked_total)}
@@ -931,8 +969,15 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
               )}
             </span>
           </div>
-          <div className="thread-subject">{thread.subject}</div>
+          <button className="thread-subject" onClick={e => {
+            e.stopPropagation();
+            onOpenThread(thread.id);
+          }}>{thread.subject}</button>
           <div className="thread-snippet">{thread.snippet}</div>
+          {thread.note_preview && <button className="note-slip" onClick={e => {
+            e.stopPropagation();
+            showNote(thread);
+          }}><StickyNote size={13}/><span>{thread.note_preview}</span></button>}
         </div>
 
         <div className="thread-right" onClick={(e) => e.stopPropagation()}>
@@ -972,6 +1017,8 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             </div>
           )}
 
+          <button className="row-note" title={t.addNote} aria-label={t.addNote + ' · ' + thread.subject}
+            onClick={() => showNote(thread)}><StickyNote size={16}/></button>
           <div className="thread-hover-actions">
             {thread.sender_id && onOpenSenderDossier && (
               <button
@@ -1004,12 +1051,12 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             <button
               type="button"
               className="btn btn-icon btn-ghost"
-              title={`${t.goldenTicket} (T)`}
+              title={`${thread.is_golden ? t.unpin : t.goldenTicket} (T)`}
               onClick={() =>
                 onQuickPatch(
                   thread.id,
                   { is_golden: !thread.is_golden },
-                  thread.is_golden ? `${t.goldenTicket} entfernt` : t.goldenTicket
+                  thread.is_golden ? t.unpinned : t.pinned
                 )
               }
             >
@@ -1037,7 +1084,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                 onQuickPatch(
                   thread.id,
                   { is_set_aside: !thread.is_set_aside },
-                  thread.is_set_aside ? 'Aus „Zurückgestellt“ entfernt' : t.setAside
+                  thread.is_set_aside ? 'Nicht mehr gemerkt' : t.setAside
                 )
               }
             >
@@ -1195,7 +1242,8 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
       day: 'numeric',
       month: 'long',
     });
-    const nextEvent = todayEvents[0] || null;
+    const nextEvent = todayEvents.find(event => !event.all_day && Date.parse(event.start_at) >= Date.now())
+      || todayEvents.find(event => event.all_day);
     const nextEventText = nextEvent
       ? nextEvent.all_day
         ? nextEvent.title
@@ -1204,107 +1252,67 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
             minute: '2-digit',
           })} · ${nextEvent.title}`
       : locale === 'de'
-      ? 'Keine weiteren Termine heute'
-      : 'Clear calendar today';
+      ? 'Kalender öffnen'
+      : 'Today’s calendar';
 
+    const filters = [
+      ['all', de ? 'Alle' : 'All', Inbox],
+      ['files', de ? 'Mit Anhang' : 'Attachments', Paperclip],
+      ['notes', de ? 'Mit Notiz' : 'With notes', StickyNote],
+      ['board', de ? 'Pinnwand' : 'Board', PanelsTopLeft],
+    ] as const;
+    const unread = source.filter(x => !x.is_seen && !x.bubbled_up);
     return (
-      <div>
-        {briefCollapsed ? (
-          <div style={{ marginBottom: 12 }}>
-            <button
-              type="button"
-              className="morning-brief-collapsed"
-              onClick={toggleBriefCollapsed}
-            >
-              <Sparkles size={12} /> {dateLabel} ·{' '}
-              {locale === 'de' ? 'Briefing einblenden' : 'Show briefing'}
-            </button>
-          </div>
-        ) : (
-          <div id="morning-briefing" className="morning-masthead">
-            <div className="morning-masthead-left">
-              <span className="morning-dateline">{dateLabel}</span>
-              {summary.screenerPending > 0 && (
-                <button
-                  type="button"
-                  className="morning-chip stamp"
-                  onClick={() => onSelectView('screener')}
-                >
-                  <ShieldCheck size={12} /> {summary.screenerPending}{' '}
-                  {locale === 'de' ? 'im Screener' : 'in Screener'}
-                </button>
-              )}
-              <button
-                type="button"
-                className="morning-chip"
-                onClick={() => onSelectView('calendar')}
-              >
-                <Calendar size={12} /> {nextEventText}
-              </button>
-              {summary.waitingOnCount > 0 && (
-                <button
-                  type="button"
-                  className="morning-chip"
-                  onClick={() => onSelectView('waiting_on')}
-                >
-                  <Hourglass size={12} /> {summary.waitingOnCount}{' '}
-                  {locale === 'de' ? 'offene Antworten' : 'awaiting reply'}
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className="btn btn-xs btn-ghost"
-              onClick={toggleBriefCollapsed}
-              title={locale === 'de' ? 'Briefing ausblenden' : 'Collapse briefing'}
-            >
-              <X size={12} />
-            </button>
-          </div>
-        )}
-
-        <div className="imbox-top-bar">
-          <span className="section-label">
-            {t.newForYou}
-            <span className="count">{newThreads.length}</span>
-          </span>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              id="btn-imbox-bundle"
-              className={`assist-chip ${bundleMode ? 'active' : ''}`}
-              onClick={toggleBundleMode}
-            >
-              <Layers size={13} /> {t.bundleSenders}
-            </button>
-
-            {onToggleLayout && (
-              <button
-                type="button"
-                id="btn-imbox-layout"
-                className={`assist-chip ${layoutMode === 'split' ? 'active' : ''}`}
-                onClick={onToggleLayout}
-                title="Split / Reading Desk (V)"
-              >
-                <Columns2 size={13} /> {layoutMode === 'split' ? t.splitMode : t.deskMode}
-              </button>
-            )}
-
-            {summary.spyPixelsBlockedTotal > 0 && (
-              <button
-                type="button"
-                className="quiet-shield-link"
-                onClick={() => onSelectView('settings')}
-                title="Datenschutz & Spy-Pixel-Blocker"
-              >
-                <ShieldCheck size={13} color="var(--sage)" />
-                {t.spyPixelsBlocked(summary.spyPixelsBlockedTotal)}
-              </button>
-            )}
-          </div>
+      <div className="inbox">
+        {round && <MailRound {...round} locale={locale} onClose={id => {
+          setRound(undefined);
+          if (id) onOpenThread(id);
+          else refreshBoard();
+        }}/>}
+        <header className="post-header">
+          <div className="post-date">{dateLabel}</div>
+          <h1>{t.imbox}</h1>
+          {unread.length > 0 && <button className="btn btn-primary" onClick={() => setRound({queue: unread, noteOnly: false})}>
+            {de ? 'Postrunde starten' : 'Start mail round'} · {unread.length} <ArrowRight size={16}/>
+          </button>}
+        </header>
+        <div className="agenda">
+          {!briefCollapsed && <>
+            <button onClick={() => onSelectView('calendar')}><Calendar size={15}/><span>{nextEventText}</span></button>
+            {summary.waitingOnCount > 0 && <button onClick={() => onSelectView('waiting_on')}>
+              <Hourglass size={15}/> {summary.waitingOnCount} {de ? 'ausstehend' : 'waiting'}
+            </button>}
+            {summary.spyPixelsBlockedTotal > 0 && <button onClick={() => onSelectView('settings')}>
+              <ShieldCheck size={15} color="var(--sage)"/>{t.spyPixelsBlocked(summary.spyPixelsBlockedTotal)}
+            </button>}
+          </>}
+          <button onClick={toggleBriefCollapsed} aria-expanded={!briefCollapsed}
+            aria-label={de ? 'Tagesüberblick' : 'Daily overview'}>
+            {briefCollapsed ? <><ChevronDown size={15}/>{de ? 'Tagesüberblick' : 'Daily overview'}</> : <X size={15}/>}
+          </button>
         </div>
-
+        <div className="inbox-tools">
+          {filters.map(([key, label, Icon]) => <button key={key} aria-pressed={filter === key}
+            onClick={() => { setFilter(key); setFocusedIndex(-1); setSelectedIds([]); }}>
+            <Icon size={15}/>{label}
+          </button>)}
+          {filter !== 'board' && <div>
+            <button id="btn-imbox-bundle" aria-pressed={bundleMode} aria-label={t.bundleSenders}
+              title={t.bundleSenders} onClick={toggleBundleMode}><Layers size={17}/></button>
+            {onToggleLayout && <button id="btn-imbox-layout" aria-pressed={layoutMode === 'split'}
+              title={t.splitMode + ' (V)'} aria-label={t.splitMode} onClick={onToggleLayout}><Columns2 size={17}/></button>}
+          </div>}
+        </div>
+        {filter === 'board' ? (
+          boardError ? <button className="btn" onClick={refreshBoard}>{de ? 'Pinnwand erneut laden' : 'Retry board'}</button>
+          : board ? <Pinboard items={board} locale={locale} open={onOpenThread} note={showNote} refresh={refreshBoard}/>
+          : <p role="status">{de ? 'Lädt…' : 'Loading…'}</p>
+        ) : filter !== 'all' ? (
+          threads.length ? <section className="sheet">{threads.map(renderRow)}</section>
+          : <div className="imbox-caught-up">{de ? 'Keine passenden Mails in dieser Liste.' : 'No matches in this list.'}
+            <button className="btn btn-sm" onClick={() => setFilter('all')}>{t.imbox}</button>
+          </div>
+        ) : <>
         {bubbledThreads.length > 0 && (
           <div className="bubbled-banner">
             <div className="bubbled-banner-head">
@@ -1337,6 +1345,7 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
           </div>
         )}
 
+        {newThreads.length > 0 && <h2 className="mail-divider">{t.newForYou} · {newThreads.length}</h2>}
         {newThreads.length > 0 ? (
           <section className="sheet">{renderBundledList(newThreads)}</section>
         ) : (
@@ -1355,12 +1364,12 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
 
         {seenThreads.length > 0 && (
           <>
-            <div className="horizon-divider">
-              <span>{t.previouslySeen}</span>
-            </div>
+            <h2 className="mail-divider">{t.previouslySeen}</h2>
             <section className="sheet">{renderBundledList(seenThreads)}</section>
           </>
         )}
+
+        </>}
 
         {selectedIds.length > 0 && (
           <BulkActionBar
@@ -1422,6 +1431,10 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
 
   return (
     <div>
+      {round && <MailRound {...round} locale={locale} onClose={() => {
+        setRound(undefined);
+        void onRefresh();
+      }}/>}
       <div className="page-header">
         <div className="page-title-wrap">
           <h1>{searchQuery ? `Suche: „${searchQuery}“` : meta.title}</h1>

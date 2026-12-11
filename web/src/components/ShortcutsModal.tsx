@@ -1,3 +1,4 @@
+import { strings } from '../i18n';
 import React from 'react';
 import { Keyboard, X } from 'lucide-react';
 import type { Locale } from '../i18n';
@@ -9,6 +10,7 @@ interface ShortcutsModalProps {
 
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose }) => {
   const de = locale === 'de';
+  const t = strings[locale];
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -28,15 +30,15 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
             <div className="shortcut-group">
               <h3>{de ? 'Navigation' : 'Navigation'}</h3>
               <div className="shortcut-row">
-                <span>Imbox</span>
+                <span>{t.imbox}</span>
                 <kbd>1</kbd>
               </div>
               <div className="shortcut-row">
-                <span>The Feed</span>
+                <span>{t.feed}</span>
                 <kbd>2</kbd>
               </div>
               <div className="shortcut-row">
-                <span>Paper Trail</span>
+                <span>{t.paperTrail}</span>
                 <kbd>3</kbd>
               </div>
               <div className="shortcut-row">
@@ -44,11 +46,11 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 <kbd>4</kbd>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Zurückgestellt' : 'Set Aside'}</span>
+                <span>{de ? 'Gemerkt' : 'Set Aside'}</span>
                 <kbd>5</kbd>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Wiedervorlage (Bubble Up)' : 'Bubble Up'}</span>
+                <span>{t.bubbleUpView}</span>
                 <kbd>6</kbd>
               </div>
               <div className="shortcut-row">
@@ -64,7 +66,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 </span>
               </div>
               <div className="shortcut-row">
-                <span>The Screener</span>
+                <span>{t.screener}</span>
                 <span>
                   <kbd>G</kbd> <kbd>S</kbd>
                 </span>
@@ -86,7 +88,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
             </div>
 
             <div className="shortcut-group">
-              <h3>{de ? 'Liste, Thread & Screener' : 'List, Thread & Screener'}</h3>
+              <h3>{de ? 'Liste, Unterhaltung & neue Absender' : 'List, thread & new senders'}</h3>
               <div className="shortcut-row">
                 <span>{de ? 'Neue E-Mail' : 'Write email'}</span>
                 <kbd>C</kbd>
@@ -104,13 +106,13 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 </span>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Gesehen / Golden Ticket' : 'Toggle seen / Golden'}</span>
+                <span>{de ? 'Gelesen / Anheften' : 'Toggle read / Pin'}</span>
                 <span>
                   <kbd>E</kbd> / <kbd>T</kbd>
                 </span>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Später / Zurückstellen / Warten' : 'Later / Aside / Waiting'}</span>
+                <span>{de ? 'Später / Merken / Warten' : 'Later / Aside / Waiting'}</span>
                 <span>
                   <kbd>L</kbd> / <kbd>S</kbd> / <kbd>W</kbd>
                 </span>
@@ -126,7 +128,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, onClose 
                 </span>
               </div>
               <div className="shortcut-row">
-                <span>{de ? 'Screener: Imbox / Feed / Paper / Block' : 'Screener decision'}</span>
+                <span>{de ? 'Posteingang / Lesestoff / Belege / Blockieren' : 'Sort new sender'}</span>
                 <span>
                   <kbd>1</kbd>–<kbd>4</kbd>
                 </span>

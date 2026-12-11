@@ -25,10 +25,12 @@ Dieses Repository baut per **GitHub Actions** automatisch Multi-Arch-Docker-Imag
 
 ## Cloudron OIDC & Passwortlose Multi-Postfächer
 
+**Für die automatische Postfachzuweisung benötigt HOI einen zum Token-Tausch berechtigten Client.** [Cloudron einrichten und HTTP 400 beheben](docs/cloudron-mail.md) · [Recherche und Bedienkonzept](docs/postrunde.md)
+
 HOI nutzt die offiziellen Cloudron-Addons **`oidc`** (SSO mit PKCE `S256` & `offline_access`), **`scim`** und **`email`** (inkl. App Bridge):
 
 - **Single Sign-On über Cloudron OIDC**: Jeder Cloudron-Benutzer meldet sich mit einem Klick über dein Cloudron-Konto (inkl. 2FA) an.
-- **100 % passwortlos wie Cloudron Mail**: Nach dem OIDC-Login ruft HOI über die **Cloudron App Bridge** (`GET /user/mailboxes`) automatisch alle zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase ab und authentifiziert IMAP (`IDLE` + Sync + Archivsuche), SMTP (`\Sent`-Kopie) und ManageSieve (`RFC 5804`) komplett ohne E-Mail-Passwort über **OIDC Token Exchange (`urn:cloudron:mail`)**.
+- **Mit freigegebenem Token Exchange**: Nach dem OIDC-Login ruft HOI über die **Cloudron App Bridge** (`GET /user/mailboxes`) automatisch alle zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase ab und authentifiziert IMAP (`IDLE` + Sync + Archivsuche), SMTP (`\Sent`-Kopie) und ManageSieve (`RFC 5804`) komplett ohne E-Mail-Passwort über **OIDC Token Exchange (`urn:cloudron:mail`)**.
 - **Cloudron Mail Studio & Multi-Mailbox**: Postfach-Switcher in der Top-Leiste, pro Postfach konfigurierbare Identitäten & `+Subadressen`, Abwesenheitsnotizen, Server-Filterregeln, Weiterleitungen, Quota-Anzeige und Spam-Allowlist/Blocklist.
 
 ---
@@ -36,9 +38,10 @@ HOI nutzt die offiziellen Cloudron-Addons **`oidc`** (SSO mit PKCE `S256` & `off
 ## Features
 
 ### E-Mail (HEY- & Fizzy-inspiriert)
-- **The Screener** — Jeder neue Absender landet zuerst im Screener: **Imbox**, **The Feed**, **Paper Trail** oder **Blockieren**.
-- **Imbox, The Feed & Paper Trail** — Wichtige Menschen in der Imbox, Newsletter aufgeklappt im Magazin-Feed, Belege sauber im Paper Trail.
-- **Workflows** — *Reply Later* + ablenkungsfreies *Focus & Reply*, *Set Aside*, zeitgesteuertes *Bubble Up*, *Golden Tickets*, Inline-Checklisten (*Steps*), *Private Notes*, *Clip It*, *Merge Threads* & *Ignore Thread*.
+- **Neue Absender** lassen sich direkt dem Posteingang, Lesestoff oder den Belegen zuordnen oder blockieren.
+- **Postrunde** zeigt neue Mails einzeln. Überspringen, merken, später antworten oder als gelesen markieren. Die letzte Entscheidung lässt sich zurücknehmen.
+- **Private Notizen** bleiben bei der Unterhaltung. Öffne den gelben Zettel, um daraus einen abhakbaren Schritt zu machen.
+- **Pinnwand** zeigt, wem du antworten möchtest, wo du auf Rückmeldung wartest und was du dir gemerkt hast.
 - **Spy-Pixel-Blocker & Datenschutz-Image-Proxy** — Entfernt unsichtbare 1×1-Tracker beim Import und lädt legitime Bilder über einen HMAC-signierten Proxy.
 - **Globale Dateien-Ansicht & HOI World** — Alle Anhänge zentral durchsuchbar; Mails an `world@<deine-domain>` werden automatisch als Blog (`/world`) & RSS-2.0-Feed (`/world/feed.xml`) veröffentlicht.
 

@@ -832,7 +832,7 @@ export const CloudronMailboxStudio: React.FC<CloudronMailboxStudioProps> = ({
                   }
                 }}
               />
-              Absender beim Blockieren im HOI Screener automatisch in die Cloudron-Blocklist &amp; den Spam-Ordner verschieben
+              Absender beim Blockieren unter „Neue Absender“ automatisch in die Cloudron-Blocklist &amp; den Spam-Ordner verschieben
             </label>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>

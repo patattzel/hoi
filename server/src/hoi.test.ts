@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 process.env.HOI_PGLITE_MEMORY = '1';
 process.env.HOI_DEMO_MODE = 'true';
 
-import { config } from './config.js';
+import { config, parseMailboxClient } from './config.js';
 import { getDb, resetDbForTests } from './db/client.js';
 import { runMigrations } from './db/schema.js';
 import { createPkcePair, getOrCreateDefaultUser } from './services/auth.js';
@@ -114,6 +114,26 @@ test('End-to-end Screener, Threading, Merge, Bubble Up, and HOI World API flow',
     const imbox = (await imboxRes.json()) as { threads: Array<{ id: string; subject: string }> };
     assert.equal(imbox.threads.length, 1);
     assert.equal(imbox.threads[0].id, first.threadId);
+
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+    const note = await fetch(`${base}/api/notes`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ threadId: first.threadId, content: 'Reisekosten prüfen' }),
+    });
+    assert.equal(note.status, 201);
+    const found = await fetch(`${base}/api/threads?box=everything&q=Reisekosten`, { headers });
+    const hits = (await found.json()).threads;
+    assert.deepEqual(hits.map((h: { id: string }) => h.id), [first.threadId]);
+    assert.equal(hits[0].note_preview, 'Reisekosten prüfen');
+    assert.equal(hits[0].is_seen, false);
+    const board = async () => (await (await fetch(`${base}/api/threads?box=board`, { headers })).json()).threads;
+    assert.equal((await board()).length, 0);
+    for (const marked of [true, false]) {
+      await fetch(`${base}/api/threads/${first.threadId}`, {
+        method: 'PATCH', headers, body: JSON.stringify({ is_set_aside: marked }),
+      });
+      assert.equal((await board()).length, Number(marked));
+    }
 
     // Rename subject & schedule Bubble Up in the past to test resurfacing
     await fetch(`${base}/api/threads/${first.threadId}`, {
@@ -557,6 +577,8 @@ test('Cloudron App Bridge /user/mailboxes & RFC 8693 OIDC token exchange (urn:cl
     },
   ];
 
+  let denyExchange = false;
+  let deniedRequests = 0;
   const exchangedAudiences: string[] = [];
 
   // Mock Cloudron OIDC + App Bridge server
@@ -579,6 +601,12 @@ test('Cloudron App Bridge /user/mailboxes & RFC 8693 OIDC token exchange (urn:cl
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(Buffer.from(c));
       const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      if (denyExchange) {
+        deniedRequests++;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized_client', error_description: 'requested grant type is not allowed for this client' }));
+        return;
+      }
       const grantType = params.get('grant_type');
       const resource = params.get('resource') || '';
       assert.equal(grantType, 'urn:ietf:params:oauth:grant-type:token-exchange');
@@ -654,6 +682,16 @@ test('Cloudron App Bridge /user/mailboxes & RFC 8693 OIDC token exchange (urn:cl
     assert.equal(accounts1.rows[0].auth_mode, 'cloudron_oidc');
     assert.deepEqual(accounts1.rows[0].aliases_json, ['hallo@example.ch']);
     assert.equal(accounts1.rows[1].email_address, 'support@team.ch');
+
+    denyExchange = true;
+    clearBridgeTokenCache();
+    const refused = await syncBridgeMailboxesForUser(db, user);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.needsOidcReauth, false);
+    assert.match(refused.error || '', /oidc-client.json/);
+    assert.equal(deniedRequests, 1);
+    assert.equal((await db.query('SELECT id FROM mail_accounts WHERE user_id = $1', [user.id])).rows.length, 2);
+    denyExchange = false;
 
     // 3. Remove support@team.ch from Cloudron -> stale cloudron_oidc row is cleaned up
     bridgeMailboxes = [bridgeMailboxes[0]];
@@ -1038,8 +1076,13 @@ test('Cloudron OIDC .well-known login, HTTP Basic callback, 3-mailbox/alias prov
 
   process.env.CLOUDRON_OIDC_ISSUER = `${origin}/openid`;
   process.env.CLOUDRON_OIDC_DISCOVERY_URL = `${origin}/openid/.well-known/openid-configuration`;
-  process.env.CLOUDRON_OIDC_CLIENT_ID = 'hoi-oidc-id';
-  process.env.CLOUDRON_OIDC_CLIENT_SECRET = 'hoi-oidc-secret';
+  const previousClient = config.mailboxClient;
+  assert.throws(() => parseMailboxClient('{"clientId":"missing-secret"}'));
+  config.mailboxClient = parseMailboxClient(JSON.stringify({
+    clientId: 'hoi-oidc-id', clientSecret: 'hoi-oidc-secret', allowedUsers: ['cloudron-sub-pat'],
+  }));
+  process.env.CLOUDRON_OIDC_CLIENT_ID = 'addon-id';
+  process.env.CLOUDRON_OIDC_CLIENT_SECRET = 'addon-secret';
   process.env.CLOUDRON_APP_BRIDGE_ORIGIN = origin;
   process.env.CLOUDRON_EMAIL_IMAP_SERVER = '127.0.0.1';
   process.env.CLOUDRON_EMAIL_IMAP_PORT = '1';
@@ -1153,7 +1196,10 @@ test('Cloudron OIDC .well-known login, HTTP Basic callback, 3-mailbox/alias prov
       await fetch(`${base}/api/auth/me`, { headers: { Cookie: sessionCookie } })
     ).json()) as { cloudron: { needsOidcReauth: boolean } };
     assert.equal(reauthMe.cloudron.needsOidcReauth, true);
+    config.mailboxClient.allowedUsers = ['different-user'];
+    assert.equal((await fetch(`${base}/api/auth/me`, { headers: { Cookie: sessionCookie } })).status, 401);
   } finally {
+    config.mailboxClient = previousClient;
     Object.assign(config.cloudron.oidc, prevOidcCfg);
     Object.assign(config.cloudron.appBridge, prevBridgeCfg);
     Object.assign(config.cloudron.email, prevEmailCfg);

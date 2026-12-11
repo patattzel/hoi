@@ -15,7 +15,7 @@ import type {
   User,
   ViewMode,
 } from './types';
-import { isDarkTheme, THEME_META } from './i18n';
+import { isDarkTheme, THEME_META, strings } from './i18n';
 import { HoiLogo, HoiMark } from './components/HoiBrand';
 import { WhichKeyHud } from './components/WhichKeyHud';
 import { SenderDossierModal } from './components/SenderDossierModal';
@@ -375,6 +375,7 @@ export const App: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         closeChord();
@@ -547,12 +548,13 @@ export const App: React.FC = () => {
 
   const handleDecideSender = async (senderId: string, decision: SenderStatus) => {
     await api.decideSender(senderId, decision);
+    const t = strings[user?.locale ?? 'de'];
     const labels: Record<SenderStatus, string> = {
-      imbox: 'Zugelassen → Imbox',
-      feed: 'Zugelassen → The Feed',
-      paper_trail: 'Zugelassen → Paper Trail',
+      imbox: t.imbox,
+      feed: t.feed,
+      paper_trail: t.paperTrail,
       blocked: 'Absender blockiert',
-      pending: 'Zurück im Screener',
+      pending: t.screener,
     };
     showToast(labels[decision], {
       actionLabel: decision !== 'pending' ? 'Rückgängig' : undefined,
@@ -773,7 +775,7 @@ export const App: React.FC = () => {
 
   const handleSimulate = async (preset: 'new_person' | 'tracked_newsletter' | 'spam_cold') => {
     await api.simulateIncoming(preset);
-    showToast('Neue Test-E-Mail zugestellt → wartet im Screener');
+    showToast('Neue Test-E-Mail zugestellt → unter „Neue Absender“');
     setActiveThreadId(null);
     setView('screener');
     await refreshCurrentView();
@@ -971,7 +973,7 @@ export const App: React.FC = () => {
       >
         {view !== 'settings' &&
           !bannerDismissed &&
-          (cloudronStatus.needsOidcReauth ||
+          (cloudronStatus.needsOidcReauth || cloudronStatus.bridgeError ||
             (cloudronEmailAddon?.enabled && accounts.length === 0)) && (
             <div
               className="sheet"
@@ -989,7 +991,7 @@ export const App: React.FC = () => {
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5 }}>
                 <Mail size={16} color="var(--accent)" />
-                {cloudronStatus.needsOidcReauth ? (
+                {cloudronStatus.bridgeError && !cloudronStatus.needsOidcReauth ? <span>{cloudronStatus.bridgeError}</span> : cloudronStatus.needsOidcReauth ? (
                   <span>
                     <strong>Cloudron-Verbindung erneuern:</strong> Melde dich kurz per Cloudron
                     OIDC neu an, damit HOI alle dir zugeteilten Postfächer, Aliase und Cloudron-Mail-Features
@@ -1004,7 +1006,7 @@ export const App: React.FC = () => {
                 )}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                {cloudronStatus.needsOidcReauth ? (
+                {cloudronStatus.bridgeError && !cloudronStatus.needsOidcReauth ? null : cloudronStatus.needsOidcReauth ? (
                   <a href="/api/auth/oidc/login" className="btn btn-primary btn-xs">
                     Mit Cloudron neu verbinden
                   </a>
@@ -1116,6 +1118,8 @@ export const App: React.FC = () => {
         ) : (() => {
           const listEl = (
             <ThreadListView
+              key={JSON.stringify([activeAccountId, view, searchQuery])}
+              onRefresh={refreshCurrentView}
               view={view}
               threads={threads}
               summary={summary}
@@ -1227,7 +1231,7 @@ export const App: React.FC = () => {
           handleQuickPatch(id, { is_reply_later: false }, 'Aus „Später antworten“ entfernt')
         }
         onRemoveSetAside={(id) =>
-          handleQuickPatch(id, { is_set_aside: false }, 'Aus „Zurückgestellt“ entfernt')
+          handleQuickPatch(id, { is_set_aside: false }, 'Nicht mehr gemerkt')
         }
         onOpenPalette={() => setPaletteOpen(true)}
         onToggleLayout={handleToggleLayout}

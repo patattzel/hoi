@@ -192,7 +192,8 @@ export function createAuthMiddleware(db: DbClient) {
            LIMIT 1`,
           [tokenHash]
         );
-        if (sessionRes.rows.length > 0) {
+        if (sessionRes.rows.length > 0 && (!config.mailboxClient ||
+            config.mailboxClient.allowedUsers.includes(sessionRes.rows[0].oidc_sub ?? ''))) {
           req.user = sessionRes.rows[0];
           next();
           return;
@@ -455,6 +456,9 @@ export async function handleOidcCallback(
     groups?: string[];
   };
 
+  if (config.mailboxClient && !config.mailboxClient.allowedUsers.includes(profile.sub)) {
+    throw Object.assign(new Error('Kein HOI-Zugang für dieses Cloudron-Konto.'), { statusCode: 403 });
+  }
   const defaultDomain = config.cloudron.email.domain || config.cloudron.smtp.domain || 'hoi.local';
   const email = (
     profile.email ||

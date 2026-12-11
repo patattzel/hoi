@@ -78,7 +78,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         </div>
         {items.length > 0 && (
           <span style={{ fontSize: 12.5, color: 'var(--ink-3)', display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-            <kbd>1</kbd>/<kbd>Y</kbd> Imbox · <kbd>2</kbd>/<kbd>F</kbd> Feed · <kbd>3</kbd>/<kbd>P</kbd> Paper Trail · <kbd>4</kbd>/<kbd>N</kbd> {t.blockSender} · <kbd>J</kbd>/<kbd>K</kbd>
+            <kbd>1</kbd>/<kbd>Y</kbd> {t.imbox} · <kbd>2</kbd>/<kbd>F</kbd> {t.feed} · <kbd>3</kbd>/<kbd>P</kbd> {t.paperTrail} · <kbd>4</kbd>/<kbd>N</kbd> {t.blockSender} · <kbd>J</kbd>/<kbd>K</kbd>
           </span>
         )}
       </div>
@@ -137,12 +137,12 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     {isReceipt ? (
                       <span className="screener-signal-chip recommend-paper">
                         <Receipt size={11} />
-                        {locale === 'de' ? 'Beleg → Paper Trail' : 'Receipt → Paper Trail'}
+                        {t.paperTrail}
                       </span>
                     ) : hasUnsub || blockedCount > 0 ? (
                       <span className="screener-signal-chip recommend-feed">
                         <BookOpen size={11} />
-                        {locale === 'de' ? 'Newsletter → The Feed' : 'Newsletter → The Feed'}
+                        {t.feed}
                       </span>
                     ) : (
                       <span className="screener-signal-chip recommend-human">

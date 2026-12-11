@@ -1,0 +1,223 @@
+[data-theme="light"] {
+  --bg-desk: #f6f5f0;
+  --bg-paper: #fffefa;
+  --ink-1: #182535;
+  --ink-3: #646967;
+  --ink-2: #424d55;
+  --accent: #234fc3;
+  --shadow-paper: 0 2px 5px #23354b09, 0 0 0 1px #23354b0b;
+}
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
+.hoi-nav-inner { max-width: 1320px }
+.hoi-main:not(.split-active):has(.inbox) { max-width: 960px }
+.inbox { container-type: inline-size }
+/* The artwork is a postage stamp on the desk. Leave the list uninterrupted. */
+.post-header {
+  position: relative;
+  padding: 7px 3px;
+  display: grid;
+  grid-template-columns: max-content auto;
+  column-gap: 24px;
+  align-items:center;
+}
+.post-header::before {
+  content: "";
+  position: absolute;
+  right: 9px;
+  top: 3px;
+  width: 116px;
+  height: 72px;
+  transform: rotate(4deg);
+  background: url('./alps.svg') 77% center / auto 100% no-repeat;
+  border: 5px solid var(--bg-paper);
+  outline: 2px dashed var(--bg-desk);
+  outline-offset: -1px;
+  box-shadow: 0 1px 4px #253a5033;
+}
+.post-header::after {
+  content: "";
+  position:absolute;
+  right:92px;
+  top:32px;
+  width:105px;
+  height:30px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='105' height='30'%3E%3Cpath d='M0 6q13-6 26 0t26 0t26 0t26 0M0 13q13-6 26 0t26 0t26 0t26 0M0 20q13-6 26 0t26 0t26 0t26 0' fill='none' stroke='%23324e6c' stroke-width='1.6'/%3E%3C/svg%3E");
+  opacity:.45;
+  transform:rotate(-7deg);
+}
+.post-date { grid-column:1/-1; font-size:13px; color:var(--ink-2); font-weight:550 }
+.post-header h1 { font: 550 44px/1 var(--font-serif); letter-spacing:-.04em; margin:9px 0 0 }
+.post-header .btn { justify-self:start; font-size:13px; min-height:36px; border-radius:8px }
+.hoi-nav .hoi-nav-tabs, .hoi-nav .nav-tab.active {
+  border:none;
+  background:transparent;
+  box-shadow:none;
+}
+.hoi-nav .nav-tab.active { color:var(--accent); font-weight:750 }
+.hoi-nav :is(.btn-primary, .search-trigger, .screener-pill) { border-radius:8px }
+.fizzy-dock-shell .fizzy-bottom-bar {
+  background:var(--bg-paper);
+  color:var(--ink-2);
+  box-shadow:var(--shadow-paper);
+  border-radius:9px;
+  border:1px solid var(--hairline);
+}
+.fizzy-bar-btn:hover { background:var(--bg-well) }
+.fizzy-bar-btn kbd { border-color:var(--hairline-strong); background:var(--bg-desk) }
+.fizzy-bar-sep { background:var(--hairline-strong) }
+.agenda, .inbox-tools, .inbox-tools > div, .pinboard h3, .mail-round header, .mail-round footer,
+.round-step, .memo-pad form { display:flex; align-items:center; gap: 8px }
+.agenda { padding: 3px 0 13px; flex-wrap: wrap }
+.agenda button, .inbox-tools button, .row-note, .note-slip, .pin-link, button.thread-subject {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.agenda button, .inbox-tools button, .row-note, .note-slip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  min-height: 34px;
+  max-width: 100%;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink-2);
+}
+.agenda button { font-size: 12.5px }
+.agenda button span, .note-slip span { white-space: nowrap; overflow:hidden; text-overflow:ellipsis }
+.agenda svg, .note-slip svg { flex-shrink: 0 }
+.agenda button:last-child, .inbox-tools > div { margin-left:auto }
+.inbox-tools { flex-wrap:wrap; margin-bottom: 14px; gap:4px; border-bottom:1px solid var(--hairline-strong) }
+.inbox-tools button { border-radius:0; min-height:40px }
+.inbox-tools button:hover, .agenda button:hover, .row-note:hover { background:var(--bg-well) }
+.inbox-tools [aria-pressed="true"] { box-shadow:inset 0 -2px var(--accent); color:var(--accent); font-weight:700 }
+.mail-divider { margin: 20px 0 10px 3px; font: 650 14px var(--font-sans); color: var(--ink-2) }
+.inbox .sheet { border-radius:8px; box-shadow:none; border:1px solid var(--hairline-strong) }
+.thread-row { scroll-margin: 150px; padding: 12px 14px }
+.thread-row .avatar { width: 39px; height:39px; font-weight:700 }
+.thread-row.golden, .thread-row.golden:hover { background:var(--bg-paper); box-shadow: inset 3px 0 var(--gold-bright) }
+.thread-row:hover, .thread-row.golden:hover { background:var(--bg-hover) }
+.thread-row.focused, .thread-row.selected { background:var(--accent-soft); box-shadow: inset 3px 0 var(--accent) }
+button.thread-subject { display:block; width:100%; font-size: 15px; line-height:1.55; color:var(--ink-1) }
+.thread-row .thread-sender { font-size: 13px }
+.thread-row.seen { opacity: 1 }
+.thread-row .thread-snippet { color: var(--ink-3); font-size:13px }
+.thread-right { flex-direction:column; align-items:flex-end; gap:4px }
+.row-note { min-height:30px; padding: 5px 7px; color:var(--ink-3) }
+.thread-hover-actions { right: 34px; top: 71%; border-radius: 12px }
+.thread-row:hover .thread-time, .thread-row.focused .thread-time { visibility: visible }
+.note-slip { color: var(--note-ink); background:var(--note-bg); border-left: 2px solid var(--note-border); border-radius: 3px 8px 8px 3px; min-height:28px; font-size:12.5px; margin-top:6px; padding: 5px 9px }
+.note-slip:hover { box-shadow:0 0 0 1px var(--note-border) }
+.pinboard { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:14px }
+.pinboard section { background:var(--bg-well); border-radius:13px; padding:14px; min-width:0 }
+.pinboard h3 { font-size:13px; margin:0 0 14px }
+.pinboard article { border-radius:10px; background:var(--bg-paper); margin-top:10px; padding:14px; box-shadow:var(--shadow-paper); overflow-wrap:anywhere }
+.pinboard small, .mail-round small { display:block; color:var(--ink-2); font-size:12px; font-weight:500; margin-bottom:4px }
+.pin-link { display:block; font-size:14px; font-weight:700; width:100% }
+.pin-link:hover { color:var(--accent) }
+.pinboard select { width:100%; margin-top:10px; background:var(--bg-paper); border:1px solid var(--hairline-strong); border-radius:6px; padding:7px; font-size:12px }
+.pinboard .note-slip { margin:10px 0; width:100% }
+body:has(.mail-round[open]) { overflow:hidden }
+.mail-round {
+  color: var(--ink-1);
+  background:var(--bg-paper);
+  padding:0;
+  width:min(690px, 95vw);
+  max-height:90dvh;
+  border:0;
+  border-radius:18px;
+  box-shadow:var(--shadow-popover);
+}
+.mail-round[open] { display:flex; flex-direction:column }
+.mail-round::backdrop { background: rgb(16 30 45 / .48); backdrop-filter:blur(5px) }
+.mail-round header, .mail-round footer { padding:14px 22px; flex-wrap:wrap; font-size:14px; border-bottom:1px solid var(--hairline) }
+.mail-round header strong { margin-right:auto }
+.mail-round progress { width:100%; height:4px; accent-color:var(--accent); flex:none }
+.mail-round article { overflow:auto; padding:24px 28px; overflow-wrap:anywhere }
+.mail-round h2 { font: 600 30px/1.12 var(--font-serif); margin:10px 0 }
+.round-copy { white-space:pre-wrap; line-height:1.65; font-size:15px }
+.mail-round footer { justify-content:flex-end; border-top:1px solid var(--hairline) }
+.mail-round footer button { font-size:13px }
+.mail-round [role=alert] { color:var(--clay); padding:10px 24px }
+.memo-pad { margin:18px 0 10px; color:var(--note-ink); background:var(--note-bg); border:1px solid var(--note-border); padding:16px; border-radius:4px 4px 16px 4px; font-size:13px }
+.memo-pad form { margin-top:12px; align-items:flex-end; flex-wrap:wrap }
+.memo-pad textarea { min-width:0; flex:1 1 200px; border:0; background:transparent; font-size:15px; line-height:1.6; resize:vertical }
+.memo-pad textarea::placeholder { color:inherit; opacity:.8 }
+.memo { white-space:pre-wrap; padding:12px 0; font-size:15px; border-bottom:1px solid var(--note-border) }
+.memo button { display:flex; margin-top:8px }
+.round-step { font-size:14px; padding:6px 0; cursor:pointer }
+.round-step input { accent-color:var(--accent); width:17px; height:17px; flex:none }
+@media (max-width: 1120px) {
+ .hoi-nav-inner { height:auto; padding:10px 14px; flex-wrap:wrap; gap:8px }
+ .hoi-nav .hoi-nav-tabs { order:3; width:100%; justify-content:space-around }
+ .fizzy-bottom-bar { display:none }
+}
+@media (max-width: 650px) {
+ .hoi-main:not(.split-active):has(.inbox) { padding:14px 10px 100px }
+ .hoi-nav .search-trigger-left span, .hoi-nav .search-trigger kbd, .hoi-nav .btn-primary span { display:none }
+ .hoi-nav .search-trigger, .hoi-nav .btn-primary { min-width:32px; width:34px; padding:0; justify-content:center; font-size:0; gap:0 }
+ .hoi-nav .hoi-brand-group, .hoi-nav .hoi-nav-actions { gap:4px }
+ .hoi-nav-inner { padding:8px; gap:6px }
+ .hoi-nav .nav-tab { padding:0 5px; font-size:11px }
+ .hoi-nav .nav-tab svg { display:none }
+ .hoi-nav .screener-pill { font-size:11px; padding:0 6px }
+ .mail-round article { padding:18px }
+ .mail-round header, .mail-round footer { padding:12px }
+ .mail-round footer .btn { flex:1 1 40%; min-height:41px; padding:0 6px; font-size:12px }
+ .mail-round h2 { font-size:23px }
+ .thread-hover-actions { display:none !important }
+}
+@container (max-width: 685px) {
+ .post-header { display:block; padding-left:6px }
+ .post-header::before { width:86px; height:65px; top:15px }
+ .post-header::after { right:64px; width:50px; top:51px }
+ .post-header h1 { margin-bottom:10px }
+ .post-header h1 { font-size:32px }
+ .post-header .btn { font-size:12px; padding:0 12px }
+ .post-date { font-size:11px }
+ .pinboard { grid-template-columns:1fr }
+ .agenda { gap:2px; margin-bottom:8px }
+ .agenda button { font-size:11px; padding:0 5px }
+ .agenda button:first-child { max-width:85% }
+ .inbox-tools button { font-size:12px; padding:0 6px; gap:4px }
+ .inbox-tools > div { gap:2px }
+ .thread-row { padding:13px 10px; align-items:flex-start; gap:8px }
+ .thread-row .avatar { display:none }
+ .thread-row .thread-sender { max-width:100% }
+ .thread-row .thread-top { flex-wrap:wrap; gap:4px }
+ .thread-row .thread-right { min-width:0 }
+ .thread-time { font-size:11px }
+ .inbox .thread-row .row-check-wrap { display:flex; width:14px; margin-top:3px }
+ .thread-row .unseen-dot { left:13px; top:21px; pointer-events:none }
+ .thread-row .thread-subject { white-space:normal; font-size:14px; overflow-wrap:anywhere }
+ .thread-row .thread-snippet { font-size:12px }
+}
+@container (max-width: 490px) {
+ .inbox-tools { gap:0; justify-content:space-between }
+ .inbox-tools > button { flex-direction:column; font-size:10px; min-height:46px; justify-content:center }
+ .inbox-tools > div { margin:0 }
+}
+@container (max-width:685px) {
+ .post-header::after { pointer-events:none }
+ .agenda { position:relative; padding-right:26px }
+ .agenda button:last-child:not(:only-child) { position:absolute; top:9px; right:0 }
+ .agenda button:only-child { margin-left:0 }
+ .agenda button:first-child { max-width:100% }
+}
+@media (max-width:380px) {
+ .hoi-logo-btn .hoi-wordmark-stack { display:none }
+ .hoi-nav .hoi-nav-tabs { justify-content:flex-start }
+ .hoi-nav .nav-tab { padding:0 3px; font-size:10px }
+}
+@media (pointer:coarse) {
+ .row-note { height:38px; width:38px; justify-content:center }
+ .thread-hover-actions { display:none !important }
+}
+@container (max-width: 345px) {
+ .post-header::after { display:none }
+ .post-header::before { width:72px; height:55px }
+}

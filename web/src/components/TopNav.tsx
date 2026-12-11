@@ -101,7 +101,7 @@ export const TopNav: React.FC<TopNavProps> = ({
             type="button"
             className="hoi-logo-btn"
             onClick={() => onSelectView('imbox')}
-            title="HOI Imbox"
+            title={t.imbox}
           >
             <HoiLogo size={30} showWordmark />
           </button>
@@ -169,6 +169,7 @@ export const TopNav: React.FC<TopNavProps> = ({
         <div className="hoi-nav-actions">
           <button
             id="btn-search-palette"
+            aria-label={searchQuery ? (user.locale === "de" ? "Suche löschen" : "Clear search") : t.searchTrigger}
             type="button"
             className={`search-trigger ${searchQuery ? 'has-query' : ''}`}
             onClick={() => (searchQuery ? onClearSearch() : onOpenPalette())}
@@ -183,6 +184,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 
           <button
             id="btn-compose"
+            aria-label={t.compose}
             type="button"
             className="btn btn-primary btn-sm"
             onClick={onCompose}

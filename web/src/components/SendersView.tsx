@@ -55,11 +55,11 @@ export const SendersView: React.FC<SendersViewProps> = ({
       <div className="hoi-nav-tabs" style={{ marginBottom: 18 }}>
         {[
           { k: 'all', l: de ? 'Alle' : 'All' },
-          { k: 'imbox', l: 'Imbox' },
-          { k: 'feed', l: 'The Feed' },
-          { k: 'paper_trail', l: 'Paper Trail' },
+          { k: 'imbox', l: t.imbox },
+          { k: 'feed', l: t.feed },
+          { k: 'paper_trail', l: t.paperTrail },
           { k: 'blocked', l: de ? 'Blockiert' : 'Blocked' },
-          { k: 'pending', l: 'Screener' },
+          { k: 'pending', l: t.screener },
         ].map((tab) => (
           <button
             key={tab.k}
@@ -132,11 +132,11 @@ export const SendersView: React.FC<SendersViewProps> = ({
                   className="sender-route-select"
                   style={{ height: 32, padding: '0 10px' }}
                 >
-                  <option value="imbox">Imbox</option>
-                  <option value="feed">The Feed</option>
-                  <option value="paper_trail">Paper Trail</option>
+                  <option value="imbox">{t.imbox}</option>
+                  <option value="feed">{t.feed}</option>
+                  <option value="paper_trail">{t.paperTrail}</option>
                   <option value="blocked">{de ? 'Blockiert' : 'Blocked'}</option>
-                  <option value="pending">Screener</option>
+                  <option value="pending">{t.screener}</option>
                 </select>
               </div>
             </div>

@@ -74,9 +74,9 @@ export function getOidcSettings() {
     process.env.CLOUDRON_OIDC_TOKEN_ENDPOINT || config.cloudron.oidc.tokenEndpoint || '';
   const profileEndpoint =
     process.env.CLOUDRON_OIDC_PROFILE_ENDPOINT || config.cloudron.oidc.profileEndpoint || '';
-  const clientId = process.env.CLOUDRON_OIDC_CLIENT_ID || config.cloudron.oidc.clientId || '';
+  const clientId = config.mailboxClient?.clientId || process.env.CLOUDRON_OIDC_CLIENT_ID || config.cloudron.oidc.clientId || '';
   const clientSecret =
-    process.env.CLOUDRON_OIDC_CLIENT_SECRET || config.cloudron.oidc.clientSecret || '';
+    config.mailboxClient?.clientSecret || process.env.CLOUDRON_OIDC_CLIENT_SECRET || config.cloudron.oidc.clientSecret || '';
   return {
     issuer,
     discoveryUrl,
@@ -460,6 +460,13 @@ export async function exchangeOidcTokenForResource(
       );
       if (!res.ok) {
         const detail = await res.text().catch(() => '');
+        let code: string | undefined;
+        try { code = JSON.parse(detail).error; } catch { /* non-JSON provider */ }
+        if (code === 'unauthorized_client' || code === 'unsupported_grant_type') {
+          throw Object.assign(new Error(
+            'Cloudron erlaubt diesem Client keinen Token-Tausch. Ein Admin muss einen eigenen OIDC-Client mit Token Exchange für HOI einrichten (oidc-client.json).'
+          ), { code: 'exchange_denied' });
+        }
         const err = new Error(
           `OIDC token exchange for ${resource} failed (HTTP ${res.status}): ${detail.slice(0, 180)}`
         );
@@ -600,8 +607,10 @@ export async function listUserMailboxesFromBridge(
   const out: CloudronBridgeMailbox[] = [];
   const seen = new Set<string>();
 
-  for (const mb of payload.mailboxes || []) {
-    if (!mb?.name || !mb?.domain) continue;
+  // Never interpret an incomplete bridge response as revocation of all mailboxes.
+  if (!Array.isArray(payload.mailboxes)) throw new Error('Ungültige Postfachliste von Cloudron');
+  for (const mb of payload.mailboxes) {
+    if (!mb?.name || !mb?.domain) throw new Error('Unvollständige Postfachdaten von Cloudron');
     const email = `${mb.name}@${mb.domain}`.toLowerCase();
     if (seen.has(email)) continue;
     seen.add(email);

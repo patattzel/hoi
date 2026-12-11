@@ -2,7 +2,26 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Custom dashboard clients are independent of the addon's app access rules.
+export function parseMailboxClient(raw: string) {
+  const invalid = new Error('oidc-client.json: clientId, clientSecret und allowedUsers prüfen.');
+  let data;
+  try { data = JSON.parse(raw); } catch { throw invalid; }
+  if (!data || typeof data.clientId !== 'string' || !data.clientId.trim() ||
+      typeof data.clientSecret !== 'string' || !data.clientSecret.trim() ||
+      !Array.isArray(data.allowedUsers) || !data.allowedUsers.length ||
+      !data.allowedUsers.every((u: unknown) => typeof u === 'string' && u.trim() && u !== '*')) {
+    throw invalid;
+  }
+  return {
+    clientId: String(data.clientId).trim(),
+    clientSecret: String(data.clientSecret).trim(),
+    allowedUsers: data.allowedUsers.map((u: string) => u.trim()) as string[],
+  };
+}
+
 export interface HoiConfig {
+  mailboxClient?: ReturnType<typeof parseMailboxClient>;
   port: number;
   nodeEnv: string;
   isProduction: boolean;
@@ -210,9 +229,13 @@ function loadConfig(): HoiConfig {
   ).replace(/\/$/, '');
   const oidcDiscoveryUrl =
     rawDiscoveryUrl || (oidcIssuer ? `${oidcIssuer}/.well-known/openid-configuration` : '');
-  const oidcClientId = process.env.CLOUDRON_OIDC_CLIENT_ID || process.env.OIDC_CLIENT_ID || '';
+  const clientPath = path.join(dataDir, 'oidc-client.json');
+  const mailboxClient = fs.existsSync(clientPath)
+    ? parseMailboxClient(fs.readFileSync(clientPath, 'utf8')) : undefined;
+  if (mailboxClient && !oidcIssuer) throw new Error('Cloudron OIDC issuer required');
+  const oidcClientId = mailboxClient?.clientId || process.env.CLOUDRON_OIDC_CLIENT_ID || process.env.OIDC_CLIENT_ID || '';
   const oidcClientSecret =
-    process.env.CLOUDRON_OIDC_CLIENT_SECRET || process.env.OIDC_CLIENT_SECRET || '';
+    mailboxClient?.clientSecret || process.env.CLOUDRON_OIDC_CLIENT_SECRET || process.env.OIDC_CLIENT_SECRET || '';
 
   // Optional readonly Cloudron API token to auto-discover all assigned mailboxes (user + group mailboxes)
   let derivedApiOrigin = '';
@@ -250,6 +273,7 @@ function loadConfig(): HoiConfig {
       : !isCloudron;
 
   return {
+    mailboxClient,
     port,
     nodeEnv,
     isProduction,

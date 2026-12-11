@@ -287,7 +287,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   lineHeight: 1.5,
                 }}
               >
-                <strong>OIDC-Sitzung aktivieren:</strong>{' '}
+                <strong>{cloudronMb.needsOidcReauth ? 'Erneut anmelden' : 'Postfachzugriff nicht verfügbar'}</strong>{' '}
                 <span style={{ color: 'var(--ink-2)' }}>
                   {cloudronMb.bridgeError ||
                     'Einmal kurz per Cloudron OIDC anmelden, damit HOI das Token für den passwortlosen Mail-Zugriff erhält.'}
@@ -295,16 +295,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            <p style={{ margin: '0 0 14px', color: 'var(--ink-2)', fontSize: 13.5, lineHeight: 1.55 }}>
-              HOI verbindet alle dir in Cloudron zugeteilten persönlichen Postfächer,
-              Gruppen-Postfächer und Aliase <strong>ohne Cloudron- oder E-Mail-Passwort</strong>{' '}
-              direkt über Cloudron OIDC &amp; App Bridge (<code>urn:cloudron:mail</code>).
-            </p>
-
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <a href="/api/auth/oidc/login" className="btn btn-primary btn-sm">
-                <ShieldCheck size={14} /> Passwortlos mit Cloudron verbinden
-              </a>
+              {(!cloudronMb?.bridgeError || cloudronMb.needsOidcReauth) && (
+                <a href="/api/auth/oidc/login" className="btn btn-primary btn-sm">
+                  <ShieldCheck size={14} /> Passwortlos mit Cloudron verbinden
+                </a>
+              )}
               <button type="button" className="btn btn-sm" onClick={handleSync} disabled={syncing}>
                 <RefreshCw size={13} className={syncing ? 'spin-icon' : ''} />{' '}
                 {syncing ? 'Prüfe…' : 'Erneut prüfen'}

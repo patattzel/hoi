@@ -223,7 +223,7 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
     to: [me],
     subject: 'Feedback zur ersten HOI-Version & Einladung zum Kaffee in Zürich',
     html: `<p>Hoi ${user.display_name}!</p>
-      <p>Der Name <strong>HOI</strong> ist einfach genial – kurz, herzlich und sofort im Kopf. Besonders den Screener und die aufgeklappte Feed-Ansicht finde ich richtig entspannend.</p>
+      <p>Der Name <strong>HOI</strong> ist einfach genial – kurz, herzlich und sofort im Kopf. Ich mag besonders, dass ich selbst entscheiden kann, wer mich erreicht.</p>
       <p>Bist du Ende des Monats zufällig wieder in Zürich? Würde mich mega freuen auf einen Kaffee im Viadukt!</p>
       <p>Liebe Grüße,<br/>Mira</p>`,
     receivedAt: hoursAgo(5),
@@ -503,7 +503,7 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
       'Hallo Welt – warum E-Mail wieder ruhig sein darf',
       `<p>Willkommen auf meinem <strong>HOI World</strong> Blog! Jeder Beitrag hier entsteht ganz einfach, indem ich eine E-Mail an <code>world@</code> schreibe oder direkt im HOI-Editor veröffentliche.</p>
       <p>Kein CMS-Overkill, keine Tracking-Skripte, sondern einfach klare Gedanken – automatisch als Webseite und als sauberer RSS-Feed unter <code>/world/feed.xml</code>.</p>
-      <p>Die Idee hinter HOI ist simpel: <em>Du</em> entscheidest im Screener, wer in deine Imbox darf. Newsletter fließen entspannt in The Feed, Rechnungen landen im Paper Trail, und Spy-Pixel bleiben draußen.</p>`,
+      <p>Die Idee hinter HOI ist simpel: <em>Du</em> entscheidest unter „Neue Absender“, wer dich erreichen darf. Newsletter findest du im Lesestoff, Rechnungen unter Belege, und Spy-Pixel bleiben draußen.</p>`,
       'Willkommen auf meinem HOI World Blog! Jeder Beitrag hier entsteht ganz einfach per E-Mail an world@.',
       'Willkommen auf meinem HOI World Blog! Jeder Beitrag entsteht per E-Mail – ohne CMS-Overkill und automatisch mit RSS-Feed.',
       hoursAgo(12).toISOString(),
@@ -807,7 +807,7 @@ export async function seedDemoDataIfEmpty(db: DbClient): Promise<boolean> {
   // One completed Time Track block earlier today
   await db.query(
     `INSERT INTO calendar_time_entries (id, user_id, title, category, started_at, ended_at, notes)
-     VALUES ($1, $2, 'Morgen-Triage & Screener', 'Fokus', $3, $4, 'Alle neuen Absender gescreent.')`,
+     VALUES ($1, $2, 'Neue Absender prüfen', 'Fokus', $3, $4, 'Alle neuen Absender gescreent.')`,
     [uuidv4(), user.id, at(today, 8, 15), at(today, 9, 0)]
   );
 

@@ -136,6 +136,7 @@ export interface ThreadSummary {
   sender_status?: SenderStatus;
   sender_notes?: string;
   note_count?: number;
+  note_preview?: string | null;
   steps_total?: number;
   steps_done?: number;
   latestMessage?: {

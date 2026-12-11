@@ -752,6 +752,8 @@ export function createApiRouter(
         conditions.push(`t.box = 'feed' AND t.is_ignored = FALSE`);
       } else if (box === 'paper_trail') {
         conditions.push(`t.box = 'paper_trail' AND t.is_ignored = FALSE`);
+      } else if (box === 'board') {
+        conditions.push(`t.box != 'blocked' AND (t.is_reply_later OR t.is_set_aside OR t.is_waiting_on)`);
       } else if (box === 'reply_later') {
         conditions.push(`t.is_reply_later = TRUE`);
       } else if (box === 'set_aside') {
@@ -776,6 +778,7 @@ export function createApiRouter(
           OR t.snippet ILIKE $${idx}
           OR t.primary_sender_name ILIKE $${idx}
           OR t.primary_sender_email ILIKE $${idx}
+          OR EXISTS (SELECT 1 FROM notes n WHERE n.thread_id = t.id AND n.user_id = t.user_id AND n.content ILIKE $${idx})
           OR EXISTS (
             SELECT 1 FROM messages m
             WHERE m.thread_id = t.id AND (m.text_body ILIKE $${idx} OR m.subject ILIKE $${idx})
@@ -820,6 +823,7 @@ export function createApiRouter(
         sender_bundled: boolean;
         unsubscribe_url: string | null;
         note_count: number;
+        note_preview: string | null;
         steps_total: number;
         steps_done: number;
       }>(
@@ -831,7 +835,9 @@ export function createApiRouter(
                 t.primary_sender_email, t.primary_sender_name,
                 s.avatar_color, s.id AS sender_id, COALESCE(s.is_bundled, FALSE) AS sender_bundled,
                 (SELECT m.unsubscribe_url FROM messages m WHERE m.thread_id = t.id AND m.unsubscribe_url IS NOT NULL ORDER BY m.received_at DESC LIMIT 1) AS unsubscribe_url,
-                (SELECT COUNT(*)::int FROM notes n WHERE n.thread_id = t.id) AS note_count,
+                (SELECT COUNT(*)::int FROM notes n WHERE n.thread_id = t.id AND n.user_id = t.user_id) AS note_count,
+                (SELECT LEFT(n.content, 160) FROM notes n WHERE n.thread_id = t.id AND n.user_id = t.user_id
+                 ORDER BY n.updated_at DESC LIMIT 1) AS note_preview,
                 (SELECT COUNT(*)::int FROM thread_steps ts WHERE ts.thread_id = t.id) AS steps_total,
                 (SELECT COUNT(*)::int FROM thread_steps ts WHERE ts.thread_id = t.id AND ts.completed = TRUE) AS steps_done
          FROM threads t
