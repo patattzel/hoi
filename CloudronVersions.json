@@ -100,6 +100,57 @@
       "creationDate": "Fri, 11 Dec 2026 20:07:35 GMT",
       "ts": "Fri, 11 Dec 2026 20:07:35 GMT",
       "publishState": "published"
+    },
+    "1.1.0": {
+      "manifest": {
+        "id": "io.github.patattzel.hoi",
+        "title": "HOI",
+        "author": "patattzel",
+        "description": "**HOI** ist eine ruhige, selbst gehostete E-Mail- und Kalender-App für Cloudron – inspiriert von HEY.com und Fizzy, gestaltet mit viel Ruhe, klarer Typografie und konsequentem Datenschutz.\n\n### E-Mail ohne Lärm\n- **The Screener**: Jeder neue Absender landet zuerst im Screener – du entscheidest mit einem Klick: *Imbox*, *The Feed*, *Paper Trail* oder *Blockieren*.\n- **Imbox, The Feed & Paper Trail**: Wichtige Menschen in der Imbox, Newsletter im entspannten Magazin-Feed, Belege & Quittungen sauber im Paper Trail.\n- **Workflow-Werkzeuge**: *Reply Later* + ablenkungsfreies *Focus & Reply*, *Set Aside*, zeitgesteuertes *Bubble Up*, *Golden Tickets*, Thread-Checklisten (*Steps*), *Private Notes*, *Clip It*, *Merge Threads*, globale *Files*-Ansicht & *HOI World* (Blog + RSS + Newsletter).\n- **Spy-Pixel-Blocker & Image-Proxy**: Tracking-Pixel werden beim Eingang erkannt, gezählt und entfernt; externe Bilder über einen signierten Datenschutz-Proxy geladen.\n\n### HOI Calendar\n- **Horizontale Tages-Timeline** mit *Focus Gaps* und 1-Klick-Zeiterfassung.\n- **Ruhige Wochenansicht** mit *Day Labels*, Countdowns, *Circled* & *Maybe*-Terminen, *Sometime This Week* und 7-Tage-Habits-Matrix.\n- **Linearer Jahreskalender** (12 Monate als durchlaufender Wandplaner).\n- **RFC 5545 `.ics`-Export & 1-Klick-Import** von Kalendereinladungen direkt aus E-Mails.\n\n### Cloudron-Integration\n- **Cloudron OIDC (SSO mit PKCE & `offline_access`)**: Nahtlose Anmeldung mit deinem Cloudron-Benutzerkonto inkl. 2FA.\n- **100 % passwortlos (`email` + `scim` + App Bridge)**: Alle dir in Cloudron zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase werden automatisch erkannt und per OIDC Token Exchange (`urn:cloudron:mail`) ohne Passwort für IMAP (`IDLE`), SMTP & ManageSieve (Abwesenheit, Sieve-Filter, Weiterleitung, Quota & Spam-Listen) verbunden.",
+        "changelog": "* Design System v2 & Swiss Editorial UX: 5 Themen (inkl. Nordic Sand, Tokyo Night, Everforest), Which-Key HUD (`G`-Chord), Split-Tiling-Workspace, Morning Briefing, Fast Screener, Waiting-on-Follow-Up, Unsubscribe Shield, Absender-Bundling, Sender-Dossier, Composer Assist Bar sowie neues Swiss Envelope Seal Branding (`logo.svg` / `logo.png`)\n* 100 % passwortloses Cloudron-Setup (`urn:cloudron:mail` Token Exchange, `.well-known` Discovery, HTTP Basic Client Auth, `id_token` Fallback, `scim` Addon): automatische Erkennung aller zugeteilten Postfächer & Aliase beim Login mit sofortigem Initial-Sync & OIDC Re-Auth-Hinweis\n* Cloudron Mail Studio & volle Cloudron-Mail-Integration: Multi-Mailbox-Switcher & Postfach-Pills, Aliase & `+Subadressen` (`RFC 5233`), nativer ManageSieve (`RFC 5804`) für Abwesenheitsnotizen, Weiterleitungen & Server-Filterregeln, App Bridge Quota/Auto-Expunge/Spam-ACL, IMAP `IDLE` + SSE Echtzeit-Push, bidirektionaler Flag-Sync, `\\Sent`-Append, IMAP-Archivsuche und Kontakt-Autovervollständigung",
+        "postInstallMessage": "### Erste Schritte mit HOI auf Cloudron\n\n1. **Per Cloudron OIDC anmelden**: Öffne HOI und melde dich mit deinem Cloudron-Benutzerkonto an (`offline_access` wird dabei einmalig bestätigt).\n2. **Vollständig passwortlos (genauso wie Cloudron Mail)**: HOI liest über die **Cloudron App Bridge** (`/user/mailboxes`) automatisch alle dir zugeteilten persönlichen Postfächer, Gruppen-Postfächer und Aliase aus und authentifiziert IMAP, SMTP & ManageSieve komplett ohne Passwort über **OIDC Token Exchange** (`urn:cloudron:mail`).\n3. **Cloudron Mail Studio**: Unter *Einstellungen* verwaltest du pro Postfach Identitäten & `+Subadressen`, Abwesenheitsnotizen, Server-Sieve-Filter, Weiterleitungen, Speicher-Quota und Spam-Listen direkt aus HOI heraus.",
+        "tagline": "Ruhige, selbst gehostete E-Mail & Kalender – mit Screener, Spy-Pixel-Blocker & Cloudron OIDC",
+        "version": "1.1.0",
+        "manifestVersion": 2,
+        "healthCheckPath": "/api/health",
+        "httpPort": 3000,
+        "memoryLimit": 536870912,
+        "minBoxVersion": "9.1.0",
+        "website": "https://github.com/patattzel/hoi",
+        "packagerName": "patattzel",
+        "packagerUrl": "https://github.com/patattzel",
+        "contactEmail": "patattzel@users.noreply.github.com",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/hoi/main/logo.png",
+        "mediaLinks": [
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/imbox-light.png",
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/calendar-week.png",
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/calendar-day.png",
+          "https://raw.githubusercontent.com/patattzel/hoi/main/docs/screenshots/calendar-year.png"
+        ],
+        "tags": [
+          "email",
+          "webmail",
+          "calendar",
+          "productivity",
+          "privacy",
+          "rss"
+        ],
+        "addons": {
+          "postgresql": {},
+          "redis": {},
+          "localstorage": {},
+          "scim": {},
+          "email": {},
+          "oidc": {
+            "loginRedirectUri": "/api/auth/oidc/callback",
+            "logoutRedirectUri": "/"
+          }
+        },
+        "dockerImage": "ghcr.io/patattzel/hoi:1.1.0"
+      },
+      "creationDate": "Fri, 11 Dec 2026 21:37:05 GMT",
+      "ts": "Fri, 11 Dec 2026 21:37:05 GMT",
+      "publishState": "published"
     }
   }
 }
