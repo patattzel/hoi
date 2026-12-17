@@ -1,5 +1,6 @@
 import { MailRound } from './MailRound';
 import { Pinboard } from './Pinboard';
+import { SandboxedMailFrame } from './SandboxedMailFrame';
 import { PanelsTopLeft, ArrowRight, Inbox } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -499,8 +500,13 @@ export const ThreadListView: React.FC<ThreadListViewProps> = ({
                         data-sender-name={thread.primary_sender_name}
                         data-sender-email={thread.primary_sender_email}
                         data-thread-subject={thread.subject}
-                        dangerouslySetInnerHTML={{ __html: htmlBody }}
-                      />
+                      >
+                        <SandboxedMailFrame
+                          html={htmlBody}
+                          title={thread.subject}
+                          maxHeight={520}
+                        />
+                      </div>
                     </div>
 
                     <div className="feed-card-footer">

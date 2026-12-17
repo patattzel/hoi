@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bookmark, Check, Clock, ListPlus, LockKeyhole, Paperclip, Undo2, X } from 'lucide-react';
+import { Bookmark, Calendar, Check, Clock, ListPlus, LockKeyhole, Paperclip, Undo2, X } from 'lucide-react';
 import { api } from '../api';
 import { strings, type Locale } from '../i18n';
 import type { ThreadDetailResponse, ThreadSummary } from '../types';
@@ -162,6 +162,31 @@ export function MailRound({ queue, noteOnly, locale, onClose }: Props) {
           <>
             <button className="btn btn-ghost" disabled={locked} onClick={() => setHistory([...history, null])}>{t.skip}</button>
             <button className="btn" disabled={locked || !data} onClick={() => advance('is_set_aside')}><Bookmark size={15}/>{de ? 'Merken' : 'Keep'}</button>
+            <button
+              className="btn"
+              disabled={locked || !data}
+              title={de ? 'Nächste freie 20-Min-Lücke im Kalender buchen' : 'Book next free 20m calendar slot'}
+              onClick={() =>
+                void run(async () => {
+                  const found = await api.calendarFindSlot({ durationMinutes: 20 });
+                  const slot = found.slots[0];
+                  if (slot && current) {
+                    await api.createCalendarEvent({
+                      title: `${de ? 'Antworten' : 'Reply'}: ${current.subject}`,
+                      start_at: slot.start_at,
+                      end_at: slot.end_at,
+                      thread_id: current.id,
+                    });
+                  }
+                  const previous: Change = { is_seen: data!.thread.is_seen, is_reply_later: data!.thread.is_reply_later };
+                  await api.patchThread(current.id, { is_seen: true, is_reply_later: true });
+                  setHistory([...history, previous]);
+                })
+              }
+            >
+              <Calendar size={15} />
+              {de ? 'Zeit einplanen' : 'Schedule 20m'}
+            </button>
             <button className="btn" disabled={locked || !data} onClick={() => advance('is_reply_later')}><Clock size={15}/>{t.replyLater}</button>
             <button className="btn btn-primary" disabled={locked || !data} onClick={() => advance()}><Check size={16}/>{de ? 'Gelesen' : 'Read'}</button>
           </>}

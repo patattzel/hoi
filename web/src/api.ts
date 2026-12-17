@@ -1,3 +1,9 @@
+import {
+  cacheThreadDetail,
+  cacheThreadList,
+  readCachedThreadDetail,
+  readCachedThreadList,
+} from './utils/offlineStore';
 import type {
   AccountIdentity,
   AttachmentItem,
@@ -100,12 +106,22 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  threads: (box: string, q = '', accountId = 'all') =>
-    request<{ threads: ThreadSummary[] }>(
-      `/api/threads?box=${encodeURIComponent(box)}${q ? `&q=${encodeURIComponent(q)}` : ''}${
-        accountId && accountId !== 'all' ? `&accountId=${encodeURIComponent(accountId)}` : ''
-      }`
-    ),
+  threads: async (box: string, q = '', accountId = 'all') => {
+    const cacheKey = `${box}:${accountId}:${q}`;
+    try {
+      const res = await request<{ threads: ThreadSummary[] }>(
+        `/api/threads?box=${encodeURIComponent(box)}${q ? `&q=${encodeURIComponent(q)}` : ''}${
+          accountId && accountId !== 'all' ? `&accountId=${encodeURIComponent(accountId)}` : ''
+        }`
+      );
+      if (!q) void cacheThreadList(cacheKey, res.threads);
+      return res;
+    } catch (err) {
+      const cached = await readCachedThreadList<ThreadSummary>(cacheKey);
+      if (cached) return { threads: cached };
+      throw err;
+    }
+  },
 
   searchImap: (q: string, accountId = 'all') =>
     request<{ ok: boolean; synced: number; threads: ThreadSummary[] }>(
@@ -114,7 +130,17 @@ export const api = {
       }`
     ),
 
-  threadDetail: (id: string) => request<ThreadDetailResponse>(`/api/threads/${id}`),
+  threadDetail: async (id: string) => {
+    try {
+      const res = await request<ThreadDetailResponse>(`/api/threads/${id}`);
+      void cacheThreadDetail(id, res);
+      return res;
+    } catch (err) {
+      const cached = await readCachedThreadDetail<ThreadDetailResponse>(id);
+      if (cached) return cached;
+      throw err;
+    }
+  },
 
   patchThread: (
     id: string,
@@ -522,4 +548,153 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  calendarFeedToken: () =>
+    request<{ token: string; feedUrl: string }>('/api/calendar/feed-token'),
+
+  calendarRotateFeedToken: () =>
+    request<{ token: string; feedUrl: string }>('/api/calendar/feed-token/rotate', {
+      method: 'POST',
+    }),
+
+  calendarCaldavDiscover: (payload: { url: string; username: string; password: string }) =>
+    request<{ ok: boolean; calendars: Array<{ url: string; displayName: string; color: string; ctag: string }> }>(
+      '/api/calendar/caldav/discover',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  calendarCaldavConnect: (payload: {
+    url: string;
+    username: string;
+    password: string;
+    name: string;
+    color?: string;
+  }) =>
+    request<{ ok: boolean; calendar: Record<string, unknown>; sync: unknown }>(
+      '/api/calendar/caldav/connect',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  calendarCaldavSync: (calendarId: string) =>
+    request<{ ok: boolean; sync: { created: number; updated: number; deleted: number } }>(
+      `/api/calendar/caldav/${calendarId}/sync`,
+      { method: 'POST' }
+    ),
+
+  calendarConflicts: (start: string, end: string) =>
+    request<{ hasConflicts: boolean; conflicts: import('./types').CalendarEvent[] }>(
+      `/api/calendar/conflicts?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+    ),
+
+  calendarFindSlot: (payload: {
+    durationMinutes?: number;
+    from?: string;
+    workStartHour?: number;
+    workEndHour?: number;
+  }) =>
+    request<{ durationMinutes: number; slots: Array<{ start_at: string; end_at: string }> }>(
+      '/api/calendar/find-slot',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  calendarRsvp: (payload: {
+    partstat: 'ACCEPTED' | 'DECLINED' | 'TENTATIVE';
+    attachmentId?: string;
+    messageId?: string;
+    threadId?: string;
+    icsText?: string;
+    fromAddress?: string;
+    comment?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      partstat: string;
+      replyIdentity: string;
+      emailSent: boolean;
+      event: import('./types').CalendarEvent | null;
+    }>('/api/calendar/rsvp', { method: 'POST', body: JSON.stringify(payload) }),
+
+  listDrafts: () =>
+    request<{ drafts: Array<Record<string, unknown>> }>('/api/drafts'),
+
+  saveDraft: (payload: {
+    id?: string;
+    accountId?: string;
+    threadId?: string;
+    fromAddress?: string;
+    to?: string | string[];
+    cc?: string | string[];
+    subject?: string;
+    bodyText?: string;
+  }) =>
+    request<{ draft: Record<string, unknown> }>('/api/drafts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteDraft: (id: string) =>
+    request<{ ok: boolean }>(`/api/drafts/${id}`, { method: 'DELETE' }),
+
+  listScreenerRules: () =>
+    request<{
+      rules: Array<{
+        id: string;
+        match_type: 'sender' | 'domain' | 'subject';
+        match_value: string;
+        decision: SenderStatus;
+        sieve_synced: boolean;
+      }>;
+    }>('/api/screener/rules'),
+
+  saveScreenerRule: (payload: {
+    matchType: 'sender' | 'domain' | 'subject';
+    matchValue: string;
+    decision: SenderStatus;
+  }) =>
+    request<{ rule: Record<string, unknown>; sieveSynced: boolean }>('/api/screener/rules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteScreenerRule: (id: string) =>
+    request<{ ok: boolean }>(`/api/screener/rules/${id}`, { method: 'DELETE' }),
+
+  aiStatus: () =>
+    request<{ enabled: boolean; ollamaUrl: string; model: string; reachable: boolean; models: string[] }>(
+      '/api/ai/status'
+    ),
+
+  aiSummarize: (threadId: string) =>
+    request<{ ok: boolean; model: string; summary: string; sources: Array<{ messageId?: string; fromName: string; excerpt: string }> }>(
+      '/api/ai/summarize',
+      { method: 'POST', body: JSON.stringify({ threadId }) }
+    ),
+
+  aiDraft: (threadId: string, instruction?: string) =>
+    request<{ ok: boolean; model: string; draft: string; sources: Array<{ messageId?: string; fromName: string; excerpt: string }> }>(
+      '/api/ai/draft',
+      { method: 'POST', body: JSON.stringify({ threadId, instruction }) }
+    ),
+
+  aiWaitingDigest: () =>
+    request<{ ok: boolean; model: string; digest: string; sources: Array<{ threadId: string; subject: string; excerpt: string }> }>(
+      '/api/ai/waiting-digest'
+    ),
+
+  jmapTest: (sessionUrl: string, token: string) =>
+    request<{ ok: boolean; session: Record<string, unknown> }>('/api/jmap/test', {
+      method: 'POST',
+      body: JSON.stringify({ sessionUrl, token }),
+    }),
+
+  jmapConnect: (payload: { sessionUrl: string; token: string; label?: string; emailAddress?: string }) =>
+    request<{ ok: boolean; account: Record<string, unknown>; sync: unknown }>('/api/jmap/connect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  jmapSync: (accountId: string) =>
+    request<{ ok: boolean; synced: number; totalFound: number }>(`/api/jmap/${accountId}/sync`, {
+      method: 'POST',
+    }),
 };

@@ -267,10 +267,7 @@ function loadConfig(): HoiConfig {
   ).replace(/\/$/, '');
 
   const demoModeEnv = process.env.HOI_DEMO_MODE;
-  const demoMode =
-    demoModeEnv !== undefined
-      ? demoModeEnv === 'true' || demoModeEnv === '1'
-      : !isCloudron;
+  const demoMode = demoModeEnv === 'true' || demoModeEnv === '1';
 
   return {
     mailboxClient,

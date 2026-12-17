@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { SandboxedMailFrame } from './SandboxedMailFrame';
 import {
   ArrowLeft,
   Award,
@@ -1076,8 +1077,12 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
               data-sender-name={msg.from_name}
               data-sender-email={msg.from_email}
               data-thread-subject={thread.subject}
-              dangerouslySetInnerHTML={{ __html: msg.html_sanitized }}
-            />
+            >
+              <SandboxedMailFrame
+                html={msg.html_sanitized}
+                title={thread.subject}
+              />
+            </div>
 
             {msgAtts.length > 0 && (
               <div style={{ padding: '0 22px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1102,7 +1107,56 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                             </div>
                           </div>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          {(['ACCEPTED', 'TENTATIVE', 'DECLINED'] as const).map((status) => (
+                            <button
+                              key={status}
+                              type="button"
+                              className={`btn btn-xs ${status === 'ACCEPTED' ? 'btn-primary' : 'btn-ghost'}`}
+                              onClick={async () => {
+                                try {
+                                  const res = await api.calendarRsvp({
+                                    partstat: status,
+                                    attachmentId: icsAtt.id,
+                                    messageId: msg.id,
+                                    threadId: thread.id,
+                                  });
+                                  setImportedIcsIds((prev) =>
+                                    prev.includes(icsAtt.id) ? prev : [...prev, icsAtt.id]
+                                  );
+                                  const labelDe =
+                                    status === 'ACCEPTED'
+                                      ? 'Zugesagt'
+                                      : status === 'TENTATIVE'
+                                      ? 'Mit Vorbehalt'
+                                      : 'Abgesagt';
+                                  onToast(
+                                    user.locale === 'de'
+                                      ? `Einladung: ${labelDe} (${res.replyIdentity})`
+                                      : `RSVP: ${status} (${res.replyIdentity})`
+                                  );
+                                } catch (err) {
+                                  onToast(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'RSVP konnte nicht gesendet werden'
+                                  );
+                                }
+                              }}
+                            >
+                              {status === 'ACCEPTED'
+                                ? user.locale === 'de'
+                                  ? 'Zusagen'
+                                  : 'Accept'
+                                : status === 'TENTATIVE'
+                                ? user.locale === 'de'
+                                  ? 'Vielleicht'
+                                  : 'Maybe'
+                                : user.locale === 'de'
+                                ? 'Absagen'
+                                : 'Decline'}
+                            </button>
+                          ))}
                           {alreadyImported ? (
                             <button
                               type="button"
@@ -1116,7 +1170,7 @@ export const ThreadDetailView: React.FC<ThreadDetailViewProps> = ({
                             <button
                               id="btn-import-ics-invite"
                               type="button"
-                              className="btn btn-xs btn-primary"
+                              className="btn btn-xs btn-ghost"
                               onClick={async () => {
                                 try {
                                   const res = await api.importIcs({

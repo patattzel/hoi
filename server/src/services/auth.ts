@@ -69,8 +69,64 @@ export interface AuthedRequest extends Request {
   user?: AuthUser;
 }
 
-const SESSION_COOKIE = 'hoi_session';
-const OIDC_STATE_COOKIE = 'hoi_oidc_state';
+const SESSION_COOKIE_PLAIN = 'hoi_session';
+const SESSION_COOKIE_HOST = '__Host-hoi_session';
+const OIDC_STATE_COOKIE_PLAIN = 'hoi_oidc_state';
+const OIDC_STATE_COOKIE_HOST = '__Host-hoi_oidc_state';
+
+function isSecureCookieOrigin(origin?: string): boolean {
+  const effectiveOrigin = origin || config.appOrigin;
+  return config.isProduction && effectiveOrigin.startsWith('https://');
+}
+
+export function getSessionCookieName(origin?: string): string {
+  return isSecureCookieOrigin(origin) ? SESSION_COOKIE_HOST : SESSION_COOKIE_PLAIN;
+}
+
+function getOidcStateCookieName(origin?: string): string {
+  return isSecureCookieOrigin(origin) ? OIDC_STATE_COOKIE_HOST : OIDC_STATE_COOKIE_PLAIN;
+}
+
+function readSessionCookie(req: Request): string | undefined {
+  return req.cookies?.[SESSION_COOKIE_HOST] || req.cookies?.[SESSION_COOKIE_PLAIN];
+}
+
+function readOidcStateCookie(req: Request): string | undefined {
+  return req.cookies?.[OIDC_STATE_COOKIE_HOST] || req.cookies?.[OIDC_STATE_COOKIE_PLAIN];
+}
+
+// In-memory sliding-window rate limiter for /api/auth/login (max 10 attempts per 15 min)
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+const loginAttempts = new Map<string, number[]>();
+
+export function checkLoginRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - LOGIN_WINDOW_MS;
+  const recent = (loginAttempts.get(key) || []).filter((ts) => ts > cutoff);
+  if (recent.length >= LOGIN_MAX_ATTEMPTS) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + LOGIN_WINDOW_MS - now) / 1000));
+    loginAttempts.set(key, recent);
+    return { allowed: false, retryAfterSec };
+  }
+  recent.push(now);
+  loginAttempts.set(key, recent);
+  // Prevent unbounded growth
+  if (loginAttempts.size > 5000) {
+    for (const [k, list] of loginAttempts.entries()) {
+      const pruned = list.filter((ts) => ts > cutoff);
+      if (pruned.length === 0) loginAttempts.delete(k);
+      else loginAttempts.set(k, pruned);
+    }
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+export function resetLoginRateLimit(key?: string): void {
+  if (key) loginAttempts.delete(key);
+  else loginAttempts.clear();
+}
 
 function hashToken(raw: string): string {
   return crypto
@@ -115,17 +171,19 @@ export async function createSession(db: DbClient, userId: string, res: Response)
     [uuidv4(), userId, tokenHash, expiresAt.toISOString()]
   );
 
-  res.cookie(SESSION_COOKIE, rawToken, {
+  const secure = isSecureCookieOrigin();
+  const cookieName = getSessionCookieName();
+  res.cookie(cookieName, rawToken, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: config.isProduction && config.appOrigin.startsWith('https://'),
+    secure,
     expires: expiresAt,
     path: '/',
   });
 }
 
 export async function destroySession(db: DbClient, req: Request, res: Response): Promise<void> {
-  const rawToken = req.cookies?.[SESSION_COOKIE];
+  const rawToken = readSessionCookie(req);
   if (rawToken) {
     const tokenHash = hashToken(rawToken);
     const sess = await db.query<{ user_id: string }>(
@@ -137,7 +195,9 @@ export async function destroySession(db: DbClient, req: Request, res: Response):
       await revokeUserOidcTokens(db, sess.rows[0].user_id).catch(() => {});
     }
   }
-  res.clearCookie(SESSION_COOKIE, { path: '/' });
+  const secure = isSecureCookieOrigin();
+  res.clearCookie(SESSION_COOKIE_PLAIN, { path: '/' });
+  res.clearCookie(SESSION_COOKIE_HOST, { path: '/', secure });
 }
 
 export async function getOrCreateDefaultUser(db: DbClient): Promise<AuthUser> {
@@ -153,7 +213,9 @@ export async function getOrCreateDefaultUser(db: DbClient): Promise<AuthUser> {
   const id = uuidv4();
   const email = config.cloudron.smtp.from || 'hallo@hoi.local';
   const displayName = config.cloudron.smtp.fromDisplayName || 'Pat';
-  const passwordHash = await bcrypt.hash('hoi-local-admin', 10);
+  // Never create a hardcoded default password; only hash an explicit env password if provided.
+  const explicitPassword = (process.env.HOI_ADMIN_PASSWORD || '').trim();
+  const passwordHash = explicitPassword ? await bcrypt.hash(explicitPassword, 10) : null;
 
   await db.query(
     `INSERT INTO users (id, email, display_name, password_hash, signature, locale, theme, world_slug, world_title, world_bio)
@@ -179,7 +241,7 @@ export function createAuthMiddleware(db: DbClient) {
     next: NextFunction
   ): Promise<void> {
     try {
-      const rawToken = req.cookies?.[SESSION_COOKIE];
+      const rawToken = readSessionCookie(req);
       if (rawToken) {
         const tokenHash = hashToken(rawToken);
         const sessionRes = await db.query<AuthUser>(
@@ -200,14 +262,18 @@ export function createAuthMiddleware(db: DbClient) {
         }
       }
 
-      // In local / demo mode without OIDC, automatically sign in the local owner so the app works immediately
+      // Only auto-login when HOI_DEMO_MODE=true is explicitly set and OIDC is not active
       const oidcActive =
         config.cloudron.oidc.enabled ||
         Boolean(
           (process.env.CLOUDRON_OIDC_ISSUER || process.env.CLOUDRON_OIDC_DISCOVERY_URL) &&
             process.env.CLOUDRON_OIDC_CLIENT_ID
         );
-      if (!oidcActive && config.demoMode) {
+      const demoActive =
+        config.demoMode ||
+        process.env.HOI_DEMO_MODE === 'true' ||
+        process.env.HOI_DEMO_MODE === '1';
+      if (!oidcActive && demoActive) {
         const defaultUser = await getOrCreateDefaultUser(db);
         await createSession(db, defaultUser.id, res);
         req.user = defaultUser;
@@ -241,10 +307,11 @@ export async function buildOidcLoginUrl(res: Response, req?: Request): Promise<s
   const cookiePayload = encryptSecret(
     JSON.stringify({ state, verifier: pkce.verifier, redirectUri })
   );
-  res.cookie(OIDC_STATE_COOKIE, cookiePayload, {
+  const secure = isSecureCookieOrigin(origin);
+  res.cookie(getOidcStateCookieName(origin), cookiePayload, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: config.isProduction && origin.startsWith('https://'),
+    secure,
     maxAge: 10 * 60 * 1000,
     path: '/',
   });
@@ -339,7 +406,7 @@ export async function handleOidcCallback(
 ): Promise<AuthUser> {
   const code = String(req.query.code || '');
   const state = String(req.query.state || '');
-  const rawCookie = req.cookies?.[OIDC_STATE_COOKIE];
+  const rawCookie = readOidcStateCookie(req);
 
   let expectedState = '';
   let codeVerifier = '';
@@ -362,7 +429,9 @@ export async function handleOidcCallback(
   if (!code || !state || !expectedState || state !== expectedState) {
     throw Object.assign(new Error('Invalid OIDC state or code'), { statusCode: 400 });
   }
-  res.clearCookie(OIDC_STATE_COOKIE, { path: '/' });
+  const secure = isSecureCookieOrigin(resolveRequestOrigin(req));
+  res.clearCookie(OIDC_STATE_COOKIE_PLAIN, { path: '/' });
+  res.clearCookie(OIDC_STATE_COOKIE_HOST, { path: '/', secure });
 
   const discovery = await resolveOidcDiscovery();
   const settings = getOidcSettings();

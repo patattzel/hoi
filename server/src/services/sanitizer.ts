@@ -275,6 +275,32 @@ export function sanitizeEmailHtml(
 
   const input = rawHtml && rawHtml.trim().length > 0 ? rawHtml : plainTextToHtml(fallbackText);
 
+  const sanitizeInlineStyle = (rawStyle: string): string => {
+    if (!rawStyle) return '';
+    // Strip dangerous CSS constructs and remote url() fetches (prevents CSS tracking pixels)
+    const declarations = rawStyle
+      .split(';')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .filter((decl) => {
+        const lower = decl.toLowerCase();
+        if (
+          lower.includes('expression(') ||
+          lower.includes('javascript:') ||
+          lower.includes('vbscript:') ||
+          lower.includes('behavior:') ||
+          lower.includes('-moz-binding') ||
+          lower.includes('@import') ||
+          lower.includes('url(')
+        ) {
+          return false;
+        }
+        // Only allow standard property: value pairs
+        return /^[a-z-]+\s*:\s*[^<>]+$/i.test(decl);
+      });
+    return declarations.join('; ');
+  };
+
   const cleaned = sanitizeHtml(input, {
     allowedTags: sanitizeHtml.defaults.allowedTags.concat([
       'img',
@@ -304,31 +330,58 @@ export function sanitizeEmailHtml(
       'td',
       'details',
       'summary',
+      'center',
+      'font',
     ]),
     allowedAttributes: {
-      a: ['href', 'name', 'target', 'rel', 'title'],
-      img: ['src', 'alt', 'title', 'width', 'height', 'data-hoi-proxied', 'data-hoi-original-src'],
-      '*': ['class', 'align', 'valign', 'colspan', 'rowspan'],
+      a: ['href', 'name', 'target', 'rel', 'title', 'style'],
+      img: ['src', 'alt', 'title', 'width', 'height', 'style', 'data-hoi-proxied', 'data-hoi-original-src'],
+      table: ['width', 'height', 'bgcolor', 'cellpadding', 'cellspacing', 'border', 'align', 'valign', 'style'],
+      td: ['width', 'height', 'bgcolor', 'align', 'valign', 'colspan', 'rowspan', 'style'],
+      th: ['width', 'height', 'bgcolor', 'align', 'valign', 'colspan', 'rowspan', 'style'],
+      tr: ['bgcolor', 'align', 'valign', 'style'],
+      font: ['color', 'size', 'face', 'style'],
+      '*': ['style', 'align', 'valign', 'colspan', 'rowspan', 'dir', 'width', 'height', 'bgcolor'],
     },
     allowedSchemes: ['http', 'https', 'mailto', 'data', 'cid'],
     allowedSchemesByTag: {
       img: ['http', 'https', 'data', 'cid'],
     },
+    parseStyleAttributes: false,
     disallowedTagsMode: 'discard',
     transformTags: {
-      a: (tagName, attribs) => ({
-        tagName,
-        attribs: {
+      '*': (tagName, attribs) => {
+        if (attribs.style) {
+          const safeStyle = sanitizeInlineStyle(attribs.style);
+          if (safeStyle) {
+            return { tagName, attribs: { ...attribs, style: safeStyle } };
+          }
+          const rest = { ...attribs };
+          delete rest.style;
+          return { tagName, attribs: rest };
+        }
+        return { tagName, attribs };
+      },
+      a: (tagName, attribs) => {
+        const next: Record<string, string> = {
           ...attribs,
           target: '_blank',
           rel: 'noopener noreferrer nofollow',
-        },
-      }),
+        };
+        if (next.style) {
+          const safeStyle = sanitizeInlineStyle(next.style);
+          if (safeStyle) next.style = safeStyle;
+          else delete next.style;
+        }
+        return { tagName, attribs: next };
+      },
       img: (tagName, attribs) => {
         const src = (attribs.src || '').trim();
         if (!src) {
           return { tagName: 'span', attribs: {} };
         }
+
+        const safeStyle = attribs.style ? sanitizeInlineStyle(attribs.style) : '';
 
         if (/^https?:\/\//i.test(src)) {
           if (blockSpyPixels) {
@@ -341,19 +394,23 @@ export function sanitizeEmailHtml(
 
           hasRemoteImages = true;
           const proxiedSrc = proxyImages ? signProxyUrl(src) : src;
-          return {
-            tagName,
-            attribs: {
-              src: proxiedSrc,
-              alt: attribs.alt || '',
-              title: attribs.title || '',
-              'data-hoi-proxied': 'true',
-              'data-hoi-original-src': src,
-            },
+          const imgAttribs: Record<string, string> = {
+            src: proxiedSrc,
+            alt: attribs.alt || '',
+            title: attribs.title || '',
+            'data-hoi-proxied': 'true',
+            'data-hoi-original-src': src,
           };
+          if (attribs.width) imgAttribs.width = attribs.width;
+          if (attribs.height) imgAttribs.height = attribs.height;
+          if (safeStyle) imgAttribs.style = safeStyle;
+          return { tagName, attribs: imgAttribs };
         }
 
-        return { tagName, attribs };
+        const next = { ...attribs };
+        if (safeStyle) next.style = safeStyle;
+        else delete next.style;
+        return { tagName, attribs: next };
       },
     },
     exclusiveFilter: (frame) => {

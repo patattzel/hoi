@@ -340,59 +340,181 @@ export class ImapSyncWorker {
     }
   }
 
+  private async syncFolder(
+    client: ImapFlow,
+    acc: ImapAccountConfig,
+    folderPath: string,
+    options: { isSent?: boolean; initialLimit?: number } = {}
+  ): Promise<{ ingested: number; maxUid: number }> {
+    let ingested = 0;
+    let maxUid = 0;
+    const initialLimit = options.initialLimit ?? 200;
+
+    let stateUidValidity = 0;
+    let stateHighestModseq = 0;
+    let stateLastUid = folderPath === 'INBOX' ? acc.lastUid : 0;
+
+    if (acc.id !== 'cloudron-env') {
+      const stateRes = await this.db.query<{
+        uid_validity: string | number;
+        highest_modseq: string | number;
+        last_uid: number;
+      }>(
+        `SELECT uid_validity, highest_modseq, last_uid FROM imap_folder_state
+         WHERE account_id = $1 AND folder = $2 LIMIT 1`,
+        [acc.id, folderPath]
+      );
+      if (stateRes.rows[0]) {
+        stateUidValidity = Number(stateRes.rows[0].uid_validity || 0);
+        stateHighestModseq = Number(stateRes.rows[0].highest_modseq || 0);
+        stateLastUid = Math.max(stateLastUid, Number(stateRes.rows[0].last_uid || 0));
+      }
+    }
+
+    const lock = await client.getMailboxLock(folderPath);
+    try {
+      const mailbox = client.mailbox;
+      const exists = typeof mailbox === 'object' && mailbox ? mailbox.exists || 0 : 0;
+      const currentUidValidity =
+        typeof mailbox === 'object' && mailbox ? Number(mailbox.uidValidity || 0) : 0;
+      const currentModseq =
+        typeof mailbox === 'object' && mailbox && mailbox.highestModseq
+          ? Number(mailbox.highestModseq)
+          : 0;
+
+      // Reset UID cursor if UIDVALIDITY changed (RFC 3501)
+      if (stateUidValidity > 0 && currentUidValidity > 0 && stateUidValidity !== currentUidValidity) {
+        stateLastUid = 0;
+        stateHighestModseq = 0;
+      }
+      maxUid = stateLastUid;
+
+      if (exists > 0) {
+        const useUidRange = stateLastUid > 0;
+        const range = useUidRange
+          ? `${stateLastUid + 1}:*`
+          : exists > initialLimit
+          ? `${exists - initialLimit + 1}:*`
+          : '1:*';
+
+        for await (const msg of client.fetch(
+          range,
+          { uid: true, flags: true, source: true },
+          { uid: useUidRange }
+        )) {
+          if (msg.uid <= stateLastUid) continue;
+          if (msg.source) {
+            const alreadySeenOnImap = Boolean(msg.flags?.has('\\Seen'));
+            const res = await ingestRawMimeEmail(this.db, acc.userId, msg.source, {
+              accountId: acc.id !== 'cloudron-env' ? acc.id : null,
+              mailboxEmail: acc.emailAddress,
+              imapUid: msg.uid,
+              imapFolder: folderPath,
+              forceSeen: options.isSent ? true : alreadySeenOnImap,
+            });
+            if (res) {
+              ingested++;
+              // Apply any existing HOI IMAP keywords set by another device/instance
+              if (msg.flags) {
+                const kwUpdates: string[] = [];
+                if (msg.flags.has('$HoiReplyLater')) kwUpdates.push('is_reply_later = TRUE');
+                if (msg.flags.has('$HoiSetAside')) kwUpdates.push('is_set_aside = TRUE');
+                if (msg.flags.has('$HoiWaiting')) kwUpdates.push('is_waiting_on = TRUE');
+                if (msg.flags.has('$HoiGolden')) kwUpdates.push('is_golden = TRUE');
+                if (kwUpdates.length > 0) {
+                  await this.db.query(
+                    `UPDATE threads SET ${kwUpdates.join(', ')}, updated_at = NOW() WHERE id = $1`,
+                    [res.threadId]
+                  );
+                }
+              }
+            }
+          }
+          if (msg.uid > maxUid) maxUid = msg.uid;
+        }
+
+        // Reconcile flag changes (\Seen + HOI keywords) made on other devices (CONDSTORE when available)
+        if (folderPath === 'INBOX' && acc.id !== 'cloudron-env' && stateLastUid > 0) {
+          const fetchOpts: { uid: boolean; changedSince?: bigint } = { uid: true };
+          if (stateHighestModseq > 0 && currentModseq > stateHighestModseq) {
+            fetchOpts.changedSince = BigInt(stateHighestModseq);
+          }
+          const recentRange = stateLastUid > 100 ? `${stateLastUid - 99}:${stateLastUid}` : `1:${stateLastUid}`;
+          try {
+            for await (const flagMsg of client.fetch(recentRange, { uid: true, flags: true }, fetchOpts)) {
+              if (!flagMsg.flags) continue;
+              const isSeen = flagMsg.flags.has('\\Seen');
+              await this.db.query(
+                `UPDATE threads SET is_seen = $1, updated_at = NOW()
+                 WHERE id IN (
+                   SELECT thread_id FROM messages
+                   WHERE user_id = $2 AND account_id = $3 AND imap_uid = $4 AND imap_folder = $5
+                 ) AND is_seen != $1`,
+                [isSeen, acc.userId, acc.id, flagMsg.uid, folderPath]
+              );
+            }
+          } catch {
+            // Some servers don't support CHANGEDSINCE; non-fatal
+          }
+        }
+      }
+
+      if (acc.id !== 'cloudron-env') {
+        await this.db.query(
+          `INSERT INTO imap_folder_state (account_id, folder, uid_validity, highest_modseq, last_uid, last_synced_at)
+           VALUES ($1, $2, $3, $4, $5, NOW())
+           ON CONFLICT (account_id, folder)
+           DO UPDATE SET uid_validity = EXCLUDED.uid_validity,
+                         highest_modseq = EXCLUDED.highest_modseq,
+                         last_uid = GREATEST(imap_folder_state.last_uid, EXCLUDED.last_uid),
+                         last_synced_at = NOW()`,
+          [acc.id, folderPath, currentUidValidity, currentModseq, maxUid]
+        );
+      }
+    } finally {
+      lock.release();
+    }
+
+    return { ingested, maxUid };
+  }
+
   private async syncAccount(acc: ImapAccountConfig): Promise<number> {
     const client = await this.connectClient(acc);
     let ingested = 0;
-    let maxUid = acc.lastUid;
+    let maxInboxUid = acc.lastUid;
 
     try {
-      const lock = await client.getMailboxLock('INBOX');
+      const inboxRes = await this.syncFolder(client, acc, 'INBOX', { initialLimit: 200 });
+      ingested += inboxRes.ingested;
+      maxInboxUid = Math.max(maxInboxUid, inboxRes.maxUid);
+
+      // Also sync Sent and Archive folders so mail sent/archived on iPhone/other clients appears in HOI
       try {
-        const mailbox = client.mailbox;
-        const exists = typeof mailbox === 'object' && mailbox ? mailbox.exists || 0 : 0;
-
-        if (exists > 0) {
-          // On brand-new syncs of huge Cloudron inboxes, fetch newest 100 emails quickly;
-          // older messages remain searchable anytime via /api/search/imap (Cloudron Solr).
-          const useUidRange = acc.lastUid > 0;
-          const range = useUidRange
-            ? `${acc.lastUid + 1}:*`
-            : exists > 100
-            ? `${exists - 99}:*`
-            : '1:*';
-
-          for await (const msg of client.fetch(
-            range,
-            { uid: true, flags: true, source: true },
-            { uid: useUidRange }
-          )) {
-            if (msg.uid <= acc.lastUid) continue;
-            if (msg.source) {
-              const alreadySeenOnImap = Boolean(msg.flags?.has('\\Seen'));
-              const res = await ingestRawMimeEmail(this.db, acc.userId, msg.source, {
-                accountId: acc.id !== 'cloudron-env' ? acc.id : null,
-                mailboxEmail: acc.emailAddress,
-                imapUid: msg.uid,
-                imapFolder: 'INBOX',
-                forceSeen: !useUidRange ? alreadySeenOnImap : false,
-              });
-              if (res) ingested++;
-            }
-            if (msg.uid > maxUid) maxUid = msg.uid;
-          }
+        const listed = await client.list();
+        const extraFolders = listed.filter((f) => {
+          const su = classifyFolderSpecialUse(f);
+          return su === 'sent' || su === 'archive';
+        });
+        for (const folder of extraFolders) {
+          const su = classifyFolderSpecialUse(folder);
+          const extra = await this.syncFolder(client, acc, folder.path, {
+            isSent: su === 'sent',
+            initialLimit: 50,
+          }).catch(() => ({ ingested: 0, maxUid: 0 }));
+          ingested += extra.ingested;
         }
-      } finally {
-        lock.release();
+      } catch {
+        // Non-fatal: INBOX sync succeeded
       }
 
       if (acc.id !== 'cloudron-env') {
         await this.db.query(
           `UPDATE mail_accounts SET last_uid = $1, last_synced_at = NOW(), last_error = NULL WHERE id = $2`,
-          [maxUid, acc.id]
+          [maxInboxUid, acc.id]
         );
         // An inaccessible Trash folder must not prevent inbox delivery.
         const changed = await this.trashMailbox(client)
-          .then(box => this.trashSync.reconcile(this.db, acc.userId, acc.id, box))
+          .then((box) => this.trashSync.reconcile(this.db, acc.userId, acc.id, box))
           .catch(() => false);
         if (changed) emitUserEvent(acc.userId, { type: 'summary_updated' });
       }
@@ -586,10 +708,24 @@ export class ImapSyncWorker {
   async syncThreadFlagsToImap(
     userId: string,
     threadId: string,
-    patch: { is_seen?: boolean; is_golden?: boolean }
+    patch: {
+      is_seen?: boolean;
+      is_golden?: boolean;
+      is_reply_later?: boolean;
+      is_set_aside?: boolean;
+      is_waiting_on?: boolean;
+    }
   ): Promise<void> {
     if (this.stopped) return;
-    if (patch.is_seen === undefined && patch.is_golden === undefined) return;
+    if (
+      patch.is_seen === undefined &&
+      patch.is_golden === undefined &&
+      patch.is_reply_later === undefined &&
+      patch.is_set_aside === undefined &&
+      patch.is_waiting_on === undefined
+    ) {
+      return;
+    }
 
     const msgRes = await this.db.query<{
       account_id: string | null;
@@ -626,13 +762,28 @@ export class ImapSyncWorker {
           const lock = await client.getMailboxLock(folder);
           try {
             const uidSet = uids.join(',');
+            const addFlags: string[] = [];
+            const removeFlags: string[] = [];
             if (typeof patch.is_seen === 'boolean') {
-              if (patch.is_seen) await client.messageFlagsAdd(uidSet, ['\\Seen'], { uid: true });
-              else await client.messageFlagsRemove(uidSet, ['\\Seen'], { uid: true });
+              (patch.is_seen ? addFlags : removeFlags).push('\\Seen');
             }
             if (typeof patch.is_golden === 'boolean') {
-              if (patch.is_golden) await client.messageFlagsAdd(uidSet, ['\\Flagged'], { uid: true });
-              else await client.messageFlagsRemove(uidSet, ['\\Flagged'], { uid: true });
+              (patch.is_golden ? addFlags : removeFlags).push('\\Flagged', '$HoiGolden');
+            }
+            if (typeof patch.is_reply_later === 'boolean') {
+              (patch.is_reply_later ? addFlags : removeFlags).push('$HoiReplyLater');
+            }
+            if (typeof patch.is_set_aside === 'boolean') {
+              (patch.is_set_aside ? addFlags : removeFlags).push('$HoiSetAside');
+            }
+            if (typeof patch.is_waiting_on === 'boolean') {
+              (patch.is_waiting_on ? addFlags : removeFlags).push('$HoiWaiting');
+            }
+            if (addFlags.length > 0) {
+              await client.messageFlagsAdd(uidSet, addFlags, { uid: true }).catch(() => {});
+            }
+            if (removeFlags.length > 0) {
+              await client.messageFlagsRemove(uidSet, removeFlags, { uid: true }).catch(() => {});
             }
           } finally {
             lock.release();
@@ -787,5 +938,95 @@ export class ImapSyncWorker {
     }
 
     return { synced, threadIds: Array.from(threadIds) };
+  }
+
+  /**
+   * Saves a draft as an RFC 2822 message with \Draft flag in the account's IMAP Drafts folder.
+   */
+  async saveDraftToImap(
+    userId: string,
+    accountId: string,
+    draft: {
+      from: string;
+      to: string[];
+      cc?: string[];
+      subject: string;
+      bodyText: string;
+      previousImapUid?: number | null;
+      previousImapFolder?: string | null;
+    }
+  ): Promise<{ imapUid: number | null; imapFolder: string } | null> {
+    const accounts = await this.loadAccounts(userId);
+    const acc = accounts.find((a) => a.id === accountId);
+    if (!acc) return null;
+
+    let client: ImapFlow | null = null;
+    try {
+      client = await this.connectClient(acc);
+      const listed = await client.list();
+      const draftsFolder =
+        listed.find((f) => classifyFolderSpecialUse(f) === 'drafts')?.path || 'Drafts';
+
+      const headers = [
+        `From: ${draft.from || acc.emailAddress}`,
+        draft.to.length > 0 ? `To: ${draft.to.join(', ')}` : '',
+        draft.cc && draft.cc.length > 0 ? `Cc: ${draft.cc.join(', ')}` : '',
+        `Subject: ${draft.subject || '(Entwurf)'}`,
+        `Date: ${new Date().toUTCString()}`,
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset="utf-8"',
+      ]
+        .filter(Boolean)
+        .join('\r\n');
+      const rawMime = `${headers}\r\n\r\n${draft.bodyText || ''}`;
+
+      const appended = await client.append(draftsFolder, rawMime, ['\\Draft', '\\Seen']);
+      const newUid =
+        appended && typeof appended === 'object' && 'uid' in appended && typeof appended.uid === 'number'
+          ? appended.uid
+          : null;
+
+      // Remove superseded draft UID from IMAP
+      if (draft.previousImapUid) {
+        const oldFolder = draft.previousImapFolder || draftsFolder;
+        const lock = await client.getMailboxLock(oldFolder);
+        try {
+          await client.messageDelete(String(draft.previousImapUid), { uid: true }).catch(() => {});
+        } finally {
+          lock.release();
+        }
+      }
+
+      return { imapUid: newUid, imapFolder: draftsFolder };
+    } catch {
+      return null;
+    } finally {
+      await client?.logout().catch(() => {});
+    }
+  }
+
+  async deleteDraftFromImap(
+    userId: string,
+    accountId: string,
+    imapUid: number,
+    imapFolder = 'Drafts'
+  ): Promise<void> {
+    const accounts = await this.loadAccounts(userId);
+    const acc = accounts.find((a) => a.id === accountId);
+    if (!acc) return;
+    let client: ImapFlow | null = null;
+    try {
+      client = await this.connectClient(acc);
+      const lock = await client.getMailboxLock(imapFolder);
+      try {
+        await client.messageDelete(String(imapUid), { uid: true }).catch(() => {});
+      } finally {
+        lock.release();
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      await client?.logout().catch(() => {});
+    }
   }
 }

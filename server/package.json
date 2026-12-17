@@ -16,6 +16,8 @@
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "helmet": "^9.0.0",
+    "ical.js": "^2.2.1",
     "imapflow": "^1.0.175",
     "ioredis": "^5.5.0",
     "mailparser": "^3.7.2",

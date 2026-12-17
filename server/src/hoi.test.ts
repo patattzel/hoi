@@ -1774,10 +1774,13 @@ test('Cloudron App Bridge Quota, AutoExpunge, and Spam Allowlist/Blocklist endpo
   const base = `http://127.0.0.1:${port}`;
 
   try {
+    const bcryptMod = await import('bcryptjs');
+    const testPwdHash = await bcryptMod.default.hash('test-cloudron-pwd', 4);
+    await db.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [testPwdHash, user.id]);
     const loginRes = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: user.email, password: 'hoi-local-admin' }),
+      body: JSON.stringify({ email: user.email, password: 'test-cloudron-pwd' }),
     });
     assert.equal(loginRes.status, 200);
     const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';

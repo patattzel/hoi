@@ -45,7 +45,8 @@ services:
       SMTP_PORT: 1025
       SMTP_FROM: hallo@hoi.local
       SMTP_FROM_NAME: Pat
-      HOI_DEMO_MODE: "true"
+      # Set explicitly only for local evaluation without authentication:
+      # HOI_DEMO_MODE: "true"
     volumes:
       - hoi_data:/app/data
 

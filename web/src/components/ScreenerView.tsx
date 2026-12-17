@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ScreenerItem, SenderStatus } from '../types';
 import { formatRelativeTime, getMonogramPalette, Locale, strings } from '../i18n';
+import { SandboxedMailFrame } from './SandboxedMailFrame';
 
 interface ScreenerViewProps {
   items: ScreenerItem[];
@@ -172,10 +173,14 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     >
                       {item.latestMessage.subject}
                     </div>
-                    <div
-                      className="screener-body"
-                      dangerouslySetInnerHTML={{ __html: item.latestMessage.html_sanitized }}
-                    />
+                    <div className="screener-body">
+                      <SandboxedMailFrame
+                        html={item.latestMessage.html_sanitized}
+                        title={item.latestMessage.subject}
+                        compact
+                        maxHeight={340}
+                      />
+                    </div>
                     {item.attachments.length > 0 && (
                       <div className="paper-chips" style={{ marginTop: 12 }}>
                         {item.attachments.map((att, aIdx) => (

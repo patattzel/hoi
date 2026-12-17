@@ -13,6 +13,7 @@ import { api } from '../api';
 import { formatBytes, strings } from '../i18n';
 import { HoiLogo } from './HoiBrand';
 import { ComposerAssistBar } from './ComposerAssistBar';
+import { SandboxedMailFrame } from './SandboxedMailFrame';
 import { collectSendableIdentities, resolveSmartReplyIdentityKey } from '../utils/identities';
 
 interface FocusReplyViewProps {
@@ -221,11 +222,14 @@ export const FocusReplyView: React.FC<FocusReplyViewProps> = ({
                 <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--ink-2)', marginBottom: 6 }}>
                   {m.from_name}
                 </div>
-                <div
-                  className="message-body"
-                  style={{ padding: 0 }}
-                  dangerouslySetInnerHTML={{ __html: m.html_sanitized }}
-                />
+                <div className="message-body" style={{ padding: 0 }}>
+                  <SandboxedMailFrame
+                    html={m.html_sanitized}
+                    title={current.subject}
+                    compact
+                    maxHeight={380}
+                  />
+                </div>
               </div>
             ))}
             {detail && detail.attachments.length > 0 && (

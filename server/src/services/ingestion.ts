@@ -44,6 +44,8 @@ export interface IncomingEmailInput {
   forceSeen?: boolean;
   unsubscribeUrl?: string | null;
   unsubscribeMailto?: string | null;
+  dkimVerified?: boolean;
+  icalRaw?: string | null;
 }
 
 function parseListUnsubscribeHeader(rawHeader: unknown): {
@@ -227,6 +229,14 @@ export async function ingestRawMimeEmail(
     isInline: att.contentDisposition === 'inline',
   }));
 
+  const rawAuthResults =
+    parsed.headers?.get('authentication-results') ||
+    parsed.headerLines?.find((h) => h.key?.toLowerCase() === 'authentication-results')?.line ||
+    '';
+  const authResultsText =
+    typeof rawAuthResults === 'string' ? rawAuthResults : JSON.stringify(rawAuthResults);
+  const dkimVerified = /\bdkim\s*=\s*pass\b/i.test(authResultsText);
+
   return ingestEmail(db, {
     userId,
     accountId: options.accountId || null,
@@ -249,6 +259,7 @@ export async function ingestRawMimeEmail(
     forceSeen: options.forceSeen,
     unsubscribeUrl: listUnsub.unsubscribeUrl,
     unsubscribeMailto: listUnsub.unsubscribeMailto,
+    dkimVerified,
   });
 }
 
@@ -318,6 +329,32 @@ export async function ingestEmail(
           senderStatus === 'pending' ? null : new Date(),
         ]
       );
+    }
+
+    // Apply fine-grained Screener rules (subject overrides sender/domain; domain applies if pending)
+    if (!input.forceBox) {
+      const rulesRes = await db.query<{
+        match_type: 'sender' | 'domain' | 'subject';
+        match_value: string;
+        decision: SenderStatus;
+      }>(
+        `SELECT match_type, match_value, decision FROM screener_rules WHERE user_id = $1`,
+        [input.userId]
+      );
+      const subjectLower = subject.toLowerCase();
+      const subjectRule = rulesRes.rows.find(
+        (r) => r.match_type === 'subject' && subjectLower.includes(r.match_value.toLowerCase())
+      );
+      const domainRule = rulesRes.rows.find(
+        (r) =>
+          r.match_type === 'domain' &&
+          (domain === r.match_value.toLowerCase() || domain.endsWith(`.${r.match_value.toLowerCase()}`))
+      );
+      if (subjectRule) {
+        senderStatus = subjectRule.decision;
+      } else if (senderStatus === 'pending' && domainRule) {
+        senderStatus = domainRule.decision;
+      }
     }
   }
 
@@ -436,19 +473,31 @@ export async function ingestEmail(
   const finalUnsubUrl = input.unsubscribeUrl || sanitized.unsubscribeUrl || null;
   const finalUnsubMailto = input.unsubscribeMailto || sanitized.unsubscribeMailto || null;
 
+  let icalRaw = input.icalRaw || null;
+  if (!icalRaw && input.attachments && input.attachments.length > 0) {
+    const icsAtt = input.attachments.find(
+      (a) =>
+        a.contentType.toLowerCase().includes('text/calendar') ||
+        a.filename.toLowerCase().endsWith('.ics')
+    );
+    if (icsAtt) {
+      icalRaw = icsAtt.content.toString('utf8');
+    }
+  }
+
   await db.query(
     `INSERT INTO messages (
        id, user_id, thread_id, sender_id, account_id, mailbox_email, delivered_to,
        imap_uid, imap_folder, rfc_message_id, in_reply_to, references_header,
        from_email, from_name, to_addresses, cc_addresses, subject,
        html_raw, html_sanitized, text_body, snippet, direction,
-       spy_pixels_blocked, has_remote_images, unsubscribe_url, unsubscribe_mailto, received_at
+       spy_pixels_blocked, has_remote_images, unsubscribe_url, unsubscribe_mailto, ical_raw, received_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6, $7,
        $8, $9, $10, $11, $12,
        $13, $14, $15::jsonb, $16::jsonb, $17,
        $18, $19, $20, $21, $22,
-       $23::jsonb, $24, $25, $26, $27
+       $23::jsonb, $24, $25, $26, $27, $28
      )`,
     [
       messageId,
@@ -477,6 +526,7 @@ export async function ingestEmail(
       sanitized.hasRemoteImages,
       finalUnsubUrl,
       finalUnsubMailto,
+      icalRaw,
       receivedAt.toISOString(),
     ]
   );
@@ -512,28 +562,68 @@ export async function ingestEmail(
     }
   }
 
-  // HOI World: auto-publish when addressed to world@<domain>
+  // HOI World: only allow own verified senders targeting world@<own-domain>.
+  // Inbound emails are saved as drafts (published = FALSE) for explicit review;
+  // only explicit outbound posts from HOI publish immediately.
   let worldPostId: string | undefined;
-  const isWorldTarget = input.to.some((addr) => addr.address.toLowerCase().startsWith('world@'));
-  if (isWorldTarget) {
-    worldPostId = uuidv4();
-    const baseSlug = slugify(subject);
-    const uniqueSlug = `${baseSlug}-${worldPostId.slice(0, 6)}`;
-    await db.query(
-      `INSERT INTO world_posts (id, user_id, slug, title, content_html, content_text, excerpt, published, published_at, source_message_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8, $9)`,
+  const worldRecipients = input.to.filter((addr) => addr.address.toLowerCase().startsWith('world@'));
+  if (worldRecipients.length > 0) {
+    const [ownerRes, accountRes] = await Promise.all([
+      db.query<{ email: string }>(`SELECT email FROM users WHERE id = $1 LIMIT 1`, [input.userId]),
+      db.query<{ email_address: string }>(
+        `SELECT email_address FROM mail_accounts WHERE user_id = $1`,
+        [input.userId]
+      ),
+    ]);
+    const ownAddresses = new Set<string>(
       [
-        worldPostId,
-        input.userId,
-        uniqueSlug,
-        subject,
-        sanitized.html,
-        input.text || stripHtmlToSnippet(sanitized.html, 10000),
-        sanitized.textSnippet,
-        receivedAt.toISOString(),
-        messageId,
+        ownerRes.rows[0]?.email,
+        ...accountRes.rows.map((r) => r.email_address),
+        config.cloudron.smtp.from,
       ]
+        .filter((a): a is string => Boolean(a && a.includes('@')))
+        .map((a) => a.trim().toLowerCase())
     );
+    const ownDomains = new Set<string>(
+      [
+        config.cloudron.smtp.domain,
+        config.cloudron.email.domain,
+        ...config.cloudron.email.domains,
+        ...Array.from(ownAddresses).map((a) => a.split('@')[1]),
+      ]
+        .filter(Boolean)
+        .map((d) => d.trim().toLowerCase())
+    );
+
+    const targetsOwnDomain = worldRecipients.some((addr) => {
+      const dom = addr.address.toLowerCase().split('@')[1] || '';
+      return ownDomains.has(dom);
+    });
+    const isOwnSender = ownAddresses.has(fromEmail);
+    const isAuthenticated = direction === 'outbound' || input.dkimVerified === true;
+
+    if (targetsOwnDomain && isOwnSender && isAuthenticated) {
+      worldPostId = uuidv4();
+      const baseSlug = slugify(subject);
+      const uniqueSlug = `${baseSlug}-${worldPostId.slice(0, 6)}`;
+      const publishNow = direction === 'outbound';
+      await db.query(
+        `INSERT INTO world_posts (id, user_id, slug, title, content_html, content_text, excerpt, published, published_at, source_message_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          worldPostId,
+          input.userId,
+          uniqueSlug,
+          subject,
+          sanitized.html,
+          input.text || stripHtmlToSnippet(sanitized.html, 10000),
+          sanitized.textSnippet,
+          publishNow,
+          receivedAt.toISOString(),
+          messageId,
+        ]
+      );
+    }
   }
 
   return { threadId, messageId, worldPostId };

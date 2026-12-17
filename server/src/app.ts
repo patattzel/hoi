@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import express, { Express, NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
+import helmet from 'helmet';
+import { config } from './config.js';
 import { DbClient } from './db/client.js';
 import { createApiRouter } from './routes/api.js';
 import { createWorldPublicRouter } from './routes/worldPublic.js';
@@ -22,7 +24,53 @@ export function createApp(
   // Trust Cloudron nginx reverse proxy headers (X-Forwarded-Proto, X-Forwarded-For)
   app.set('trust proxy', 1);
 
-  app.use(cors({ origin: true, credentials: true }));
+  // Global security headers: CSP, X-Frame-Options, Referrer-Policy, nosniff
+  const isHttpsOrigin = config.isProduction && config.appOrigin.startsWith('https://');
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          fontSrc: ["'self'", 'data:'],
+          connectSrc: ["'self'"],
+          frameSrc: ["'self'", 'blob:'],
+          frameAncestors: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
+          objectSrc: ["'none'"],
+          upgradeInsecureRequests: isHttpsOrigin ? [] : null,
+        },
+      },
+      hsts: isHttpsOrigin ? undefined : false,
+      frameguard: { action: 'deny' },
+      referrerPolicy: { policy: 'no-referrer' },
+      crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'same-origin' },
+    })
+  );
+
+  // Strict CORS: never reflect arbitrary origins with credentials.
+  // In production the frontend is same-origin; only APP_ORIGIN is permitted.
+  const allowedOrigins = new Set<string>([config.appOrigin]);
+  if (!config.isProduction) {
+    allowedOrigins.add('http://localhost:5173');
+    allowedOrigins.add('http://127.0.0.1:5173');
+  }
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, false);
+          return;
+        }
+        callback(null, allowedOrigins.has(origin));
+      },
+      credentials: true,
+    })
+  );
   app.use(cookieParser());
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));

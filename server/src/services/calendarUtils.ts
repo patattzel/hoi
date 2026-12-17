@@ -1,3 +1,5 @@
+import ICAL from 'ical.js';
+
 export interface ParsedQuickEvent {
   title: string;
   start_at: string;
@@ -7,8 +9,16 @@ export interface ParsedQuickEvent {
   is_circled: boolean;
 }
 
+export interface IcsAttendee {
+  email: string;
+  name?: string;
+  partstat?: string;
+  role?: string;
+}
+
 export interface IcsEventInput {
   id: string;
+  ical_uid?: string;
   title: string;
   notes?: string;
   location?: string;
@@ -16,16 +26,30 @@ export interface IcsEventInput {
   end_at: string;
   all_day: boolean;
   is_maybe?: boolean;
+  is_circled?: boolean;
+  show_countdown?: boolean;
   recurrence?: string;
+  rrule?: string;
+  timezone?: string;
 }
 
 export interface ParsedIcsEvent {
+  uid: string;
+  method: string;
   title: string;
   notes: string;
   location: string;
   start_at: string;
   end_at: string;
   all_day: boolean;
+  timezone: string;
+  rrule: string;
+  is_maybe: boolean;
+  is_circled: boolean;
+  show_countdown: boolean;
+  organizer_email: string;
+  organizer_name: string;
+  attendees: IcsAttendee[];
 }
 
 export function pad2(n: number): string {
@@ -349,7 +373,7 @@ export function generateIcsFeed(events: IcsEventInput[], calName = 'HOI Calendar
 
   for (const ev of events) {
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${ev.id}@hoi.local`);
+    lines.push(`UID:${ev.ical_uid || `${ev.id}@hoi.local`}`);
     lines.push(`DTSTAMP:${stamp}`);
     if (ev.all_day) {
       lines.push(`DTSTART;VALUE=DATE:${formatIcsDateOnly(ev.start_at, false)}`);
@@ -361,10 +385,21 @@ export function generateIcsFeed(events: IcsEventInput[], calName = 'HOI Calendar
     lines.push(`SUMMARY:${escapeIcsText(ev.title)}`);
     if (ev.location) lines.push(`LOCATION:${escapeIcsText(ev.location)}`);
     if (ev.notes) lines.push(`DESCRIPTION:${escapeIcsText(ev.notes)}`);
-    if (ev.is_maybe) lines.push('STATUS:TENTATIVE');
-    if (ev.recurrence === 'weekly') lines.push('RRULE:FREQ=WEEKLY');
-    if (ev.recurrence === 'monthly') lines.push('RRULE:FREQ=MONTHLY');
-    if (ev.recurrence === 'yearly') lines.push('RRULE:FREQ=YEARLY');
+    if (ev.is_maybe) {
+      lines.push('STATUS:TENTATIVE');
+      lines.push('X-HOI-MAYBE:TRUE');
+    }
+    if (ev.is_circled) lines.push('X-HOI-CIRCLED:TRUE');
+    if (ev.show_countdown) lines.push('X-HOI-COUNTDOWN:TRUE');
+    if (ev.rrule) {
+      lines.push(`RRULE:${ev.rrule.replace(/^RRULE:/i, '')}`);
+    } else if (ev.recurrence === 'weekly') {
+      lines.push('RRULE:FREQ=WEEKLY');
+    } else if (ev.recurrence === 'monthly') {
+      lines.push('RRULE:FREQ=MONTHLY');
+    } else if (ev.recurrence === 'yearly') {
+      lines.push('RRULE:FREQ=YEARLY');
+    }
     lines.push('END:VEVENT');
   }
 
@@ -372,132 +407,336 @@ export function generateIcsFeed(events: IcsEventInput[], calName = 'HOI Calendar
   return lines.join('\r\n') + '\r\n';
 }
 
-function unescapeIcsText(str: string): string {
-  return str
-    .replace(/\\n/gi, '\n')
-    .replace(/\\,/g, ',')
-    .replace(/\\;/g, ';')
-    .replace(/\\\\/g, '\\')
-    .trim();
+export function generateSingleVeventIcs(ev: IcsEventInput): string {
+  return generateIcsFeed([ev], 'HOI Calendar');
 }
 
-function parseIcsDateValue(raw: string): { date: Date; allDay: boolean } | null {
-  const clean = raw.trim();
-  // YYYYMMDD (all-day)
-  const dOnly = /^(\d{4})(\d{2})(\d{2})$/.exec(clean);
-  if (dOnly) {
-    return {
-      date: new Date(Number(dOnly[1]), Number(dOnly[2]) - 1, Number(dOnly[3]), 0, 0, 0, 0),
-      allDay: true,
-    };
+export function buildImipReplyIcs(params: {
+  uid: string;
+  summary: string;
+  startAt: string;
+  endAt: string;
+  allDay?: boolean;
+  organizerEmail: string;
+  attendeeEmail: string;
+  attendeeName?: string;
+  partstat: 'ACCEPTED' | 'DECLINED' | 'TENTATIVE';
+  comment?: string;
+}): string {
+  const stamp = formatIcsUtc(new Date().toISOString());
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//HOI Calendar//iMIP//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:REPLY',
+    'BEGIN:VEVENT',
+    `UID:${params.uid}`,
+    `DTSTAMP:${stamp}`,
+    params.allDay
+      ? `DTSTART;VALUE=DATE:${formatIcsDateOnly(params.startAt, false)}`
+      : `DTSTART:${formatIcsUtc(params.startAt)}`,
+    params.allDay
+      ? `DTEND;VALUE=DATE:${formatIcsDateOnly(params.endAt, true)}`
+      : `DTEND:${formatIcsUtc(params.endAt)}`,
+    `SUMMARY:${escapeIcsText(params.summary)}`,
+    `ORGANIZER:mailto:${params.organizerEmail}`,
+    `ATTENDEE;PARTSTAT=${params.partstat}${params.attendeeName ? `;CN=${escapeIcsText(params.attendeeName)}` : ''}:mailto:${params.attendeeEmail}`,
+  ];
+  if (params.comment) {
+    lines.push(`COMMENT:${escapeIcsText(params.comment)}`);
   }
-  // YYYYMMDDTHHMMSSZ or local YYYYMMDDTHHMMSS
-  const dt = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/i.exec(clean);
-  if (dt) {
-    const [, y, mo, d, h, mi, s, z] = dt;
-    if (z) {
-      return {
-        date: new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s))),
-        allDay: false,
-      };
-    }
-    return {
-      date: new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)),
-      allDay: false,
-    };
-  }
-  return null;
+  lines.push('END:VEVENT', 'END:VCALENDAR');
+  return lines.join('\r\n') + '\r\n';
 }
 
 /**
- * Parses RFC 5545 .ics VEVENT blocks (handles line unfolding per RFC 5545 Section 3.1).
+ * Maps common Microsoft Outlook / Exchange Windows timezone names to IANA TZ identifiers.
+ */
+const WINDOWS_TO_IANA_TZ: Record<string, string> = {
+  'w. europe standard time': 'Europe/Zurich',
+  'central europe standard time': 'Europe/Budapest',
+  'central european standard time': 'Europe/Warsaw',
+  'romance standard time': 'Europe/Paris',
+  'gmt standard time': 'Europe/London',
+  'greenwich standard time': 'Atlantic/Reykjavik',
+  'utc': 'UTC',
+  'coordinated universal time': 'UTC',
+  'eastern standard time': 'America/New_York',
+  'central standard time': 'America/Chicago',
+  'mountain standard time': 'America/Denver',
+  'pacific standard time': 'America/Los_Angeles',
+  'alaskan standard time': 'America/Anchorage',
+  'hawaiian standard time': 'Pacific/Honolulu',
+  'gtb standard time': 'Europe/Bucharest',
+  'fle standard time': 'Europe/Kiev',
+  'russian standard time': 'Europe/Moscow',
+  'turkey standard time': 'Europe/Istanbul',
+  'israel standard time': 'Asia/Jerusalem',
+  'arabian standard time': 'Asia/Dubai',
+  'india standard time': 'Asia/Kolkata',
+  'china standard time': 'Asia/Shanghai',
+  'singapore standard time': 'Asia/Singapore',
+  'tokyo standard time': 'Asia/Tokyo',
+  'korea standard time': 'Asia/Seoul',
+  'aus eastern standard time': 'Australia/Sydney',
+  'new zealand standard time': 'Pacific/Auckland',
+  'e. south america standard time': 'America/Sao_Paulo',
+  'south africa standard time': 'Africa/Johannesburg',
+};
+
+export function resolveTimezoneName(rawTzid?: string | null): string | null {
+  if (!rawTzid) return null;
+  const cleaned = rawTzid.replace(/^"|"$/g, '').trim();
+  if (!cleaned) return null;
+  const mapped = WINDOWS_TO_IANA_TZ[cleaned.toLowerCase()];
+  const candidate = mapped || cleaned;
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converts a wall-clock date/time (year, month 1-12, day, hour, minute, second)
+ * in a specific IANA timezone to the exact UTC Date instant (handles DST).
+ */
+export function zonedWallTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  ianaTz: string
+): Date {
+  // Initial guess: treat wall-clock components as UTC
+  const utcGuessMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: ianaTz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+
+  const getOffsetMs = (instantMs: number): number => {
+    const parts = formatter.formatToParts(new Date(instantMs));
+    const map: Record<string, number> = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = Number(p.value);
+    }
+    const h = map.hour === 24 ? 0 : map.hour;
+    const tzWallMs = Date.UTC(map.year, map.month - 1, map.day, h, map.minute, map.second);
+    return tzWallMs - instantMs;
+  };
+
+  // Two-pass refinement handles DST transitions accurately
+  const offset1 = getOffsetMs(utcGuessMs);
+  const refinedMs = utcGuessMs - offset1;
+  const offset2 = getOffsetMs(refinedMs);
+  return new Date(utcGuessMs - offset2);
+}
+
+function convertIcalTimeToDate(
+  icalTime: ICAL.Time,
+  tzidParam?: string | null
+): { date: Date; allDay: boolean; timezone: string } {
+  if (icalTime.isDate) {
+    return {
+      date: new Date(Date.UTC(icalTime.year, icalTime.month - 1, icalTime.day, 0, 0, 0, 0)),
+      allDay: true,
+      timezone: 'UTC',
+    };
+  }
+
+  // If already UTC ('Z')
+  if (icalTime.zone === ICAL.Timezone.utcTimezone) {
+    return {
+      date: icalTime.toJSDate(),
+      allDay: false,
+      timezone: 'UTC',
+    };
+  }
+
+  // Resolve TZID (IANA or Windows timezone name)
+  const rawTz = tzidParam || icalTime.zone?.tzid || null;
+  const iana = resolveTimezoneName(rawTz);
+  if (iana) {
+    return {
+      date: zonedWallTimeToUtc(
+        icalTime.year,
+        icalTime.month,
+        icalTime.day,
+        icalTime.hour,
+        icalTime.minute,
+        icalTime.second,
+        iana
+      ),
+      allDay: false,
+      timezone: iana,
+    };
+  }
+
+  // Fallback to ical.js VTIMEZONE conversion or floating time
+  return {
+    date: icalTime.toJSDate(),
+    allDay: false,
+    timezone: rawTz || 'UTC',
+  };
+}
+
+/**
+ * Parses RFC 5545 .ics VEVENT blocks using ical.js with full VTIMEZONE,
+ * IANA/Windows TZID resolution, RRULE, iMIP attendees, and X-HOI-* properties.
  */
 export function parseIcsEvents(icsText: string): ParsedIcsEvent[] {
-  const unfolded = icsText.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
-  const blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1);
+  if (!icsText || !icsText.trim()) return [];
   const results: ParsedIcsEvent[] = [];
 
-  for (const rawBlock of blocks) {
-    const block = rawBlock.split(/END:VEVENT/i)[0] || '';
-    const lines = block.split(/\r?\n/);
-    let title = '';
-    let notes = '';
-    let location = '';
-    let startParsed: { date: Date; allDay: boolean } | null = null;
-    let endParsed: { date: Date; allDay: boolean } | null = null;
+  try {
+    const jcal = ICAL.parse(icsText);
+    const comp = new ICAL.Component(jcal);
+    const method = String(comp.getFirstPropertyValue('method') || '').toUpperCase();
 
-    for (const line of lines) {
-      const idx = line.indexOf(':');
-      if (idx === -1) continue;
-      const key = line.slice(0, idx).toUpperCase();
-      const val = line.slice(idx + 1);
-
-      if (key === 'SUMMARY' || key.startsWith('SUMMARY;')) {
-        title = unescapeIcsText(val);
-      } else if (key === 'DESCRIPTION' || key.startsWith('DESCRIPTION;')) {
-        notes = unescapeIcsText(val);
-      } else if (key === 'LOCATION' || key.startsWith('LOCATION;')) {
-        location = unescapeIcsText(val);
-      } else if (key === 'DTSTART' || key.startsWith('DTSTART;')) {
-        startParsed = parseIcsDateValue(val);
-      } else if (key === 'DTEND' || key.startsWith('DTEND;')) {
-        endParsed = parseIcsDateValue(val);
-      }
-    }
-
-    if (!title || !startParsed) continue;
-
-    let endAt: Date;
-    if (endParsed) {
-      if (startParsed.allDay && endParsed.allDay) {
-        // RFC 5545 DTEND for VALUE=DATE is exclusive -> convert to inclusive end-of-day
-        const inclusive = addDays(endParsed.date, -1);
-        endAt = new Date(
-          inclusive.getFullYear(),
-          inclusive.getMonth(),
-          inclusive.getDate(),
-          23,
-          59,
-          59,
-          0
-        );
-        if (endAt < startParsed.date) {
-          endAt = new Date(
-            startParsed.date.getFullYear(),
-            startParsed.date.getMonth(),
-            startParsed.date.getDate(),
-            23,
-            59,
-            59,
-            0
-          );
+    // Register any embedded VTIMEZONE definitions
+    for (const vtz of comp.getAllSubcomponents('vtimezone')) {
+      try {
+        const tz = new ICAL.Timezone(vtz);
+        if (tz.tzid) {
+          ICAL.TimezoneService.register(tz);
         }
-      } else {
-        endAt = endParsed.date;
+      } catch {
+        // Ignore malformed VTIMEZONE; IANA/Windows map still handles TZID
       }
-    } else if (startParsed.allDay) {
-      endAt = new Date(
-        startParsed.date.getFullYear(),
-        startParsed.date.getMonth(),
-        startParsed.date.getDate(),
-        23,
-        59,
-        59,
-        0
-      );
-    } else {
-      endAt = new Date(startParsed.date.getTime() + 60 * 60 * 1000);
     }
 
-    results.push({
-      title,
-      notes,
-      location,
-      start_at: startParsed.date.toISOString(),
-      end_at: endAt.toISOString(),
-      all_day: startParsed.allDay,
-    });
+    for (const vevent of comp.getAllSubcomponents('vevent')) {
+      const event = new ICAL.Event(vevent);
+      const title = String(event.summary || '').trim();
+      const dtstartProp = vevent.getFirstProperty('dtstart');
+      if (!title || !dtstartProp) continue;
+
+      const dtstartVal = dtstartProp.getFirstValue() as ICAL.Time;
+      const startTzid = dtstartProp.getParameter('tzid') as string | null;
+      const startConv = convertIcalTimeToDate(dtstartVal, startTzid);
+
+      const dtendProp = vevent.getFirstProperty('dtend');
+      let endAt: Date;
+      if (dtendProp) {
+        const dtendVal = dtendProp.getFirstValue() as ICAL.Time;
+        const endTzid = (dtendProp.getParameter('tzid') as string | null) || startTzid;
+        const endConv = convertIcalTimeToDate(dtendVal, endTzid);
+        if (startConv.allDay && endConv.allDay) {
+          const inclusiveMs = endConv.date.getTime() - 1000;
+          endAt = inclusiveMs >= startConv.date.getTime()
+            ? new Date(inclusiveMs)
+            : new Date(startConv.date.getTime() + 24 * 60 * 60 * 1000 - 1000);
+        } else {
+          endAt = endConv.date;
+        }
+      } else if (startConv.allDay) {
+        endAt = new Date(startConv.date.getTime() + 24 * 60 * 60 * 1000 - 1000);
+      } else {
+        const dur = event.duration;
+        const durSec = dur ? dur.toSeconds() : 3600;
+        endAt = new Date(startConv.date.getTime() + Math.max(60, durSec) * 1000);
+      }
+
+      const rruleProp = vevent.getFirstProperty('rrule');
+      const rrule = rruleProp ? String(rruleProp.getFirstValue() || '').trim() : '';
+
+      const status = String(vevent.getFirstPropertyValue('status') || '').toUpperCase();
+      const xMaybe = String(vevent.getFirstPropertyValue('x-hoi-maybe') || '').toUpperCase();
+      const xCircled = String(vevent.getFirstPropertyValue('x-hoi-circled') || '').toUpperCase();
+      const xCountdown = String(vevent.getFirstPropertyValue('x-hoi-countdown') || '').toUpperCase();
+
+      const orgProp = vevent.getFirstProperty('organizer');
+      const organizerEmail = orgProp
+        ? String(orgProp.getFirstValue() || '').replace(/^mailto:/i, '').trim().toLowerCase()
+        : '';
+      const organizerName = orgProp ? String(orgProp.getParameter('cn') || '').trim() : '';
+
+      const attendees: IcsAttendee[] = vevent.getAllProperties('attendee').map((attProp) => ({
+        email: String(attProp.getFirstValue() || '').replace(/^mailto:/i, '').trim().toLowerCase(),
+        name: String(attProp.getParameter('cn') || '').trim() || undefined,
+        partstat: String(attProp.getParameter('partstat') || 'NEEDS-ACTION').toUpperCase(),
+        role: String(attProp.getParameter('role') || 'REQ-PARTICIPANT').toUpperCase(),
+      })).filter((a) => a.email.includes('@'));
+
+      results.push({
+        uid: String(event.uid || '').trim(),
+        method,
+        title,
+        notes: String(event.description || '').trim(),
+        location: String(event.location || '').trim(),
+        start_at: startConv.date.toISOString(),
+        end_at: endAt.toISOString(),
+        all_day: startConv.allDay,
+        timezone: startConv.timezone,
+        rrule,
+        is_maybe: status === 'TENTATIVE' || xMaybe === 'TRUE',
+        is_circled: xCircled === 'TRUE',
+        show_countdown: xCountdown === 'TRUE',
+        organizer_email: organizerEmail,
+        organizer_name: organizerName,
+        attendees,
+      });
+    }
+  } catch {
+    return results;
   }
 
   return results;
 }
+
+/**
+ * Expands an RFC 5545 RRULE within [rangeStart, rangeEnd] using ical.js.
+ */
+export function expandRruleOccurrences(
+  startIso: string,
+  endIso: string,
+  rruleStr: string,
+  rangeStart: Date,
+  rangeEnd: Date,
+  maxOccurrences = 200
+): Array<{ start_at: string; end_at: string }> {
+  const cleanRule = rruleStr.replace(/^RRULE:/i, '').trim();
+  if (!cleanRule) return [];
+
+  const startDate = new Date(startIso);
+  const endDate = new Date(endIso);
+  const durationMs = Math.max(0, endDate.getTime() - startDate.getTime());
+
+  try {
+    const recur = ICAL.Recur.fromString(cleanRule);
+    const dtstart = ICAL.Time.fromJSDate(startDate, true);
+    const iter = recur.iterator(dtstart);
+    const occurrences: Array<{ start_at: string; end_at: string }> = [];
+
+    let safety = 0;
+    let next = iter.next();
+    while (next && safety < 2000 && occurrences.length < maxOccurrences) {
+      safety++;
+      const occStart = next.toJSDate();
+      if (occStart > rangeEnd) break;
+      const occEnd = new Date(occStart.getTime() + durationMs);
+      if (occEnd >= rangeStart) {
+        occurrences.push({
+          start_at: occStart.toISOString(),
+          end_at: occEnd.toISOString(),
+        });
+      }
+      next = iter.next();
+    }
+    return occurrences;
+  } catch {
+    return [];
+  }
+}
+

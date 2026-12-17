@@ -1,12 +1,21 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { Router } from 'express';
+import { Response, Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { DbClient } from '../db/client.js';
 import { config } from '../config.js';
 import { AuthedRequest } from '../services/auth.js';
+import { encryptSecret } from '../services/crypto.js';
+import {
+  discoverCaldavCalendars,
+  pushEventToCaldav,
+  syncCaldavCalendar,
+} from '../services/caldavClient.js';
 import {
   addDays,
+  buildImipReplyIcs,
+  expandRruleOccurrences,
   generateIcsFeed,
   getMondayOfWeek,
   parseDateKey,
@@ -14,6 +23,7 @@ import {
   parseQuickEventInput,
   toDateKey,
 } from '../services/calendarUtils.js';
+import { sendOutboundEmail } from '../services/smtpSender.js';
 
 export interface CalendarRow {
   id: string;
@@ -917,11 +927,19 @@ export function createCalendarRouter(db: DbClient): Router {
       const imported: unknown[] = [];
 
       for (const ev of parsed) {
+        const legacyRecurrence = ev.rrule.includes('FREQ=WEEKLY')
+          ? 'weekly'
+          : ev.rrule.includes('FREQ=MONTHLY')
+          ? 'monthly'
+          : ev.rrule.includes('FREQ=YEARLY')
+          ? 'yearly'
+          : 'none';
         const created = await db.query(
           `INSERT INTO calendar_events (
              id, user_id, calendar_id, thread_id, title, notes, location,
-             start_at, end_at, all_day
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+             start_at, end_at, all_day, is_maybe, is_circled, show_countdown,
+             recurrence, rrule, timezone, ical_uid, organizer_email, attendees_json
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
            RETURNING *`,
           [
             uuidv4(),
@@ -934,6 +952,15 @@ export function createCalendarRouter(db: DbClient): Router {
             ev.start_at,
             ev.end_at,
             ev.all_day,
+            ev.is_maybe,
+            ev.is_circled,
+            ev.show_countdown,
+            legacyRecurrence,
+            ev.rrule,
+            ev.timezone,
+            ev.uid,
+            ev.organizer_email,
+            JSON.stringify(ev.attendees),
           ]
         );
         imported.push(created.rows[0]);
@@ -945,5 +972,447 @@ export function createCalendarRouter(db: DbClient): Router {
     }
   });
 
+  // =========================================================================
+  // SUBSCRIBABLE TOKEN FEED URL (Works in Apple Calendar, iPhone, Thunderbird)
+  // =========================================================================
+  router.get('/feed-token', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const row = await db.query<{ calendar_feed_token: string | null }>(
+        `SELECT calendar_feed_token FROM users WHERE id = $1 LIMIT 1`,
+        [userId]
+      );
+      let token = row.rows[0]?.calendar_feed_token || '';
+      if (!token) {
+        token = crypto.randomBytes(24).toString('base64url');
+        await db.query(`UPDATE users SET calendar_feed_token = $1 WHERE id = $2`, [token, userId]);
+      }
+      res.json({
+        token,
+        feedUrl: `${config.appOrigin}/api/calendar/feed/${token}.ics`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/feed-token/rotate', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const token = crypto.randomBytes(24).toString('base64url');
+      await db.query(`UPDATE users SET calendar_feed_token = $1 WHERE id = $2`, [token, userId]);
+      res.json({
+        token,
+        feedUrl: `${config.appOrigin}/api/calendar/feed/${token}.ics`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // CALDAV INTEGRATION (RFC 4791 — kalender.tzel.ch, Cloudron, Radicale, etc.)
+  // =========================================================================
+  router.post('/caldav/discover', async (req: AuthedRequest, res, next) => {
+    try {
+      const url = String(req.body?.url || '').trim();
+      const username = String(req.body?.username || '').trim();
+      const password = String(req.body?.password || '');
+      if (!url || !/^https?:\/\//i.test(url)) {
+        res.status(400).json({ error: 'Gültige CalDAV-URL (https://...) erforderlich' });
+        return;
+      }
+      const calendars = await discoverCaldavCalendars(url, username, password);
+      res.json({ ok: true, calendars });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/caldav/connect', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const url = String(req.body?.url || '').trim();
+      const username = String(req.body?.username || '').trim();
+      const password = String(req.body?.password || '');
+      const name = String(req.body?.name || 'CalDAV Kalender').trim();
+      const color = String(req.body?.color || '#1d4ed8').trim();
+      if (!url || !/^https?:\/\//i.test(url)) {
+        res.status(400).json({ error: 'Gültige CalDAV-URL erforderlich' });
+        return;
+      }
+
+      const id = uuidv4();
+      const encPass = password ? encryptSecret(password) : '';
+      const created = await db.query(
+        `INSERT INTO calendars (
+           id, user_id, name, color, visible, is_default, position,
+           caldav_url, caldav_username, caldav_password_enc
+         ) VALUES ($1, $2, $3, $4, TRUE, FALSE, 10, $5, $6, $7)
+         RETURNING id, user_id, name, color, visible, is_default, position, caldav_url, caldav_username, last_synced_at`,
+        [id, userId, name, color, url, username, encPass]
+      );
+
+      let syncResult = null;
+      if (req.body?.syncNow !== false) {
+        try {
+          syncResult = await syncCaldavCalendar(db, userId, id);
+        } catch (syncErr) {
+          syncResult = { error: syncErr instanceof Error ? syncErr.message : String(syncErr) };
+        }
+      }
+
+      res.status(201).json({ ok: true, calendar: created.rows[0], sync: syncResult });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/caldav/:calendarId/sync', async (req: AuthedRequest, res, next) => {
+    try {
+      const result = await syncCaldavCalendar(db, req.user!.id, String(req.params.calendarId));
+      res.json({ ok: true, sync: result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // CONFLICT DETECTION & POSTRUNDE "ZEIT DAFÜR EINPLANEN" SLOT FINDER
+  // =========================================================================
+  router.get('/conflicts', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const start = String(req.query.start || '');
+      const end = String(req.query.end || '');
+      const startDate = new Date(start);
+      const endDate = new Date(end);
+      if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+        res.status(400).json({ error: 'Ungültiger Zeitraum (start, end ISO erforderlich)' });
+        return;
+      }
+
+      const overlapping = await db.query<CalendarEventRow>(
+        `SELECT e.id, e.calendar_id, c.name AS calendar_name, c.color AS calendar_color,
+                e.title, e.start_at, e.end_at, e.all_day, e.location, e.is_maybe
+         FROM calendar_events e
+         JOIN calendars c ON c.id = e.calendar_id
+         WHERE e.user_id = $1 AND c.visible = TRUE AND e.all_day = FALSE
+           AND e.start_at < $3 AND e.end_at > $2
+         ORDER BY e.start_at ASC`,
+        [userId, startDate.toISOString(), endDate.toISOString()]
+      );
+
+      res.json({
+        hasConflicts: overlapping.rows.length > 0,
+        conflicts: overlapping.rows,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/find-slot', async (req: AuthedRequest, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const durationMinutes = Math.max(10, Math.min(240, Number(req.body?.durationMinutes || 25)));
+      const workStartHour = Number(req.body?.workStartHour ?? 9);
+      const workEndHour = Number(req.body?.workEndHour ?? 18);
+      const fromDate = req.body?.from ? new Date(String(req.body.from)) : new Date();
+      const searchStart = Number.isNaN(fromDate.getTime()) ? new Date() : fromDate;
+      const searchEnd = new Date(searchStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+      const busyRes = await db.query<{ start_at: string; end_at: string; rrule: string }>(
+        `SELECT e.start_at, e.end_at, COALESCE(e.rrule, '') AS rrule
+         FROM calendar_events e
+         JOIN calendars c ON c.id = e.calendar_id
+         WHERE e.user_id = $1 AND c.visible = TRUE AND e.all_day = FALSE
+           AND ((e.start_at < $3 AND e.end_at > $2) OR COALESCE(e.rrule, '') != '')`,
+        [userId, searchStart.toISOString(), searchEnd.toISOString()]
+      );
+
+      const busyIntervals: Array<{ start: number; end: number }> = [];
+      for (const row of busyRes.rows) {
+        if (row.rrule) {
+          for (const occ of expandRruleOccurrences(row.start_at, row.end_at, row.rrule, searchStart, searchEnd)) {
+            busyIntervals.push({ start: new Date(occ.start_at).getTime(), end: new Date(occ.end_at).getTime() });
+          }
+        } else {
+          busyIntervals.push({ start: new Date(row.start_at).getTime(), end: new Date(row.end_at).getTime() });
+        }
+      }
+
+      const slots: Array<{ start_at: string; end_at: string }> = [];
+      const durMs = durationMinutes * 60 * 1000;
+      const stepMs = 15 * 60 * 1000;
+
+      // Round up to next 15-min boundary
+      let cursor = Math.ceil(searchStart.getTime() / stepMs) * stepMs;
+      while (cursor + durMs <= searchEnd.getTime() && slots.length < 5) {
+        const d = new Date(cursor);
+        const dayOfWeek = d.getUTCDay();
+        const hour = d.getUTCHours();
+        const endHour = new Date(cursor + durMs).getUTCHours() + new Date(cursor + durMs).getUTCMinutes() / 60;
+
+        if (dayOfWeek >= 1 && dayOfWeek <= 5 && hour >= workStartHour && endHour <= workEndHour) {
+          const overlaps = busyIntervals.some((b) => cursor < b.end && cursor + durMs > b.start);
+          if (!overlaps) {
+            slots.push({
+              start_at: new Date(cursor).toISOString(),
+              end_at: new Date(cursor + durMs).toISOString(),
+            });
+            // Jump at least 60 min so we offer distinct choices
+            cursor += Math.max(durMs, 60 * 60 * 1000);
+            continue;
+          }
+        }
+        cursor += stepMs;
+      }
+
+      res.json({ durationMinutes, slots });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // END-TO-END iMIP INVITATION RSVP (METHOD:REPLY + CalDAV Write-Back)
+  // =========================================================================
+  router.post('/rsvp', async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const partstat = String(req.body?.partstat || '').toUpperCase() as
+        | 'ACCEPTED'
+        | 'DECLINED'
+        | 'TENTATIVE';
+      if (!['ACCEPTED', 'DECLINED', 'TENTATIVE'].includes(partstat)) {
+        res.status(400).json({ error: 'Ungültiger RSVP-Status (ACCEPTED, DECLINED, TENTATIVE)' });
+        return;
+      }
+
+      let icsText = String(req.body?.icsText || '');
+      const messageId = req.body?.messageId ? String(req.body.messageId) : null;
+      const threadId = req.body?.threadId ? String(req.body.threadId) : null;
+      const calendarId = req.body?.calendarId ? String(req.body.calendarId) : null;
+      const comment = String(req.body?.comment || '').trim();
+
+      if (!icsText && req.body?.attachmentId) {
+        const attRes = await db.query<{ storage_path: string }>(
+          `SELECT storage_path FROM attachments WHERE id = $1 AND user_id = $2 LIMIT 1`,
+          [String(req.body.attachmentId), user.id]
+        );
+        if (attRes.rows[0]) {
+          const rawPath = attRes.rows[0].storage_path;
+          const fullPath = path.isAbsolute(rawPath)
+            ? rawPath
+            : path.join(config.attachmentsDir, rawPath);
+          icsText = await fs.readFile(fullPath, 'utf8');
+        }
+      } else if (!icsText && messageId) {
+        const msgRes = await db.query<{ ical_raw: string | null }>(
+          `SELECT ical_raw FROM messages WHERE id = $1 AND user_id = $2 LIMIT 1`,
+          [messageId, user.id]
+        );
+        icsText = msgRes.rows[0]?.ical_raw || '';
+      }
+
+      const parsed = parseIcsEvents(icsText);
+      if (parsed.length === 0) {
+        res.status(400).json({ error: 'Keine gültige Kalendereinladung gefunden' });
+        return;
+      }
+      const invite = parsed[0];
+      const uid = invite.uid || uuidv4();
+
+      // Resolve replying identity: prefer explicit fromAddress, else matching attendee, else user.email
+      const accountRes = await db.query<{ id: string; email_address: string }>(
+        `SELECT id, email_address FROM mail_accounts WHERE user_id = $1`,
+        [user.id]
+      );
+      const ownEmails = new Set([
+        user.email.toLowerCase(),
+        ...accountRes.rows.map((a) => a.email_address.toLowerCase()),
+      ]);
+      const requestedFrom = String(req.body?.fromAddress || '').trim().toLowerCase();
+      const matchedAttendee = invite.attendees.find((a) => ownEmails.has(a.email.toLowerCase()));
+      const replyIdentity =
+        (requestedFrom && ownEmails.has(requestedFrom) ? requestedFrom : '') ||
+        matchedAttendee?.email ||
+        user.email;
+
+      const replyIcs = buildImipReplyIcs({
+        uid,
+        summary: invite.title,
+        startAt: invite.start_at,
+        endAt: invite.end_at,
+        allDay: invite.all_day,
+        organizerEmail: invite.organizer_email || replyIdentity,
+        attendeeEmail: replyIdentity,
+        attendeeName: user.display_name,
+        partstat,
+        comment: comment || undefined,
+      });
+
+      // Upsert event in local (and CalDAV if connected) calendar
+      const calendars = await ensureDefaultCalendars(db, user.id);
+      const targetCalId = calendarId || (calendars.find((c) => c.is_default) || calendars[0]).id;
+
+      let savedEvent: Record<string, unknown> | null = null;
+      const existing = await db.query<{ id: string; caldav_href: string; caldav_etag: string }>(
+        `SELECT id, caldav_href, caldav_etag FROM calendar_events
+         WHERE user_id = $1 AND ical_uid = $2 LIMIT 1`,
+        [user.id, uid]
+      );
+
+      if (existing.rows.length > 0) {
+        const upd = await db.query(
+          `UPDATE calendar_events
+           SET rsvp_status = $1, is_maybe = $2, start_at = $3, end_at = $4,
+               title = $5, location = $6, notes = $7, updated_at = NOW()
+           WHERE id = $8 RETURNING *`,
+          [
+            partstat,
+            partstat === 'TENTATIVE',
+            invite.start_at,
+            invite.end_at,
+            invite.title,
+            invite.location,
+            invite.notes,
+            existing.rows[0].id,
+          ]
+        );
+        savedEvent = upd.rows[0];
+      } else if (partstat !== 'DECLINED') {
+        const ins = await db.query(
+          `INSERT INTO calendar_events (
+             id, user_id, calendar_id, thread_id, source_message_id, title, notes, location,
+             start_at, end_at, all_day, is_maybe, rrule, timezone, ical_uid,
+             rsvp_status, organizer_email, attendees_json
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+           RETURNING *`,
+          [
+            uuidv4(),
+            user.id,
+            targetCalId,
+            threadId,
+            messageId,
+            invite.title,
+            invite.notes,
+            invite.location,
+            invite.start_at,
+            invite.end_at,
+            invite.all_day,
+            partstat === 'TENTATIVE',
+            invite.rrule,
+            invite.timezone,
+            uid,
+            partstat,
+            invite.organizer_email,
+            JSON.stringify(invite.attendees),
+          ]
+        );
+        savedEvent = ins.rows[0];
+      }
+
+      // Write back to CalDAV if the target calendar is CalDAV-backed
+      if (savedEvent && savedEvent.id) {
+        await pushEventToCaldav(db, targetCalId, {
+          id: String(savedEvent.id),
+          ical_uid: uid,
+          title: invite.title,
+          notes: invite.notes,
+          location: invite.location,
+          start_at: invite.start_at,
+          end_at: invite.end_at,
+          all_day: invite.all_day,
+          is_maybe: partstat === 'TENTATIVE',
+          rrule: invite.rrule,
+          caldav_href: String(savedEvent.caldav_href || ''),
+          caldav_etag: String(savedEvent.caldav_etag || ''),
+        }).catch(() => {});
+      }
+
+      // Send iMIP METHOD:REPLY email to organizer (best-effort if organizer is present)
+      let emailSent = false;
+      if (invite.organizer_email && invite.organizer_email !== replyIdentity) {
+        const statusLabel =
+          partstat === 'ACCEPTED'
+            ? 'Zugesagt'
+            : partstat === 'TENTATIVE'
+            ? 'Mit Vorbehalt'
+            : 'Abgesagt';
+        const sendRes = await sendOutboundEmail(db, {
+          userId: user.id,
+          from: { name: user.display_name, address: replyIdentity },
+          to: [{ name: invite.organizer_name, address: invite.organizer_email }],
+          subject: `${statusLabel}: ${invite.title}`,
+          text: `${user.display_name} hat geantwortet: ${statusLabel}${comment ? `\n\n${comment}` : ''}`,
+          html: `<p><strong>${user.display_name}</strong> hat geantwortet: <strong>${statusLabel}</strong></p>${comment ? `<p>${comment}</p>` : ''}`,
+          attachments: [
+            {
+              filename: 'invite.ics',
+              contentType: 'text/calendar; charset=utf-8; method=REPLY',
+              content: Buffer.from(replyIcs, 'utf8'),
+            },
+          ],
+        }).catch(() => ({ delivered: false }));
+        emailSent = Boolean(sendRes && 'delivered' in sendRes && sendRes.delivered);
+      }
+
+      res.json({
+        ok: true,
+        partstat,
+        replyIdentity,
+        emailSent,
+        replyIcs,
+        event: savedEvent,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   return router;
 }
+
+/**
+ * Public (token-authenticated) RFC 5545 calendar feed so external calendar apps
+ * (Apple Calendar, Thunderbird, iPhone, Google Calendar) can subscribe without a session cookie.
+ */
+export async function serveTokenCalendarFeed(
+  db: DbClient,
+  token: string,
+  res: Response
+): Promise<void> {
+  if (!token || token.length < 16) {
+    res.status(404).send('Feed nicht gefunden');
+    return;
+  }
+  const userRes = await db.query<{ id: string; display_name: string }>(
+    `SELECT id, display_name FROM users WHERE calendar_feed_token = $1 LIMIT 1`,
+    [token]
+  );
+  if (userRes.rows.length === 0) {
+    res.status(404).send('Feed nicht gefunden');
+    return;
+  }
+  const user = userRes.rows[0];
+  const eventsRes = await db.query<
+    CalendarEventRow & { ical_uid?: string; rrule?: string }
+  >(
+    `SELECT e.id, e.ical_uid, e.title, e.notes, e.location, e.start_at, e.end_at,
+            e.all_day, e.is_maybe, e.is_circled, e.show_countdown, e.recurrence, e.rrule
+     FROM calendar_events e
+     JOIN calendars c ON c.id = e.calendar_id
+     WHERE e.user_id = $1 AND c.visible = TRUE
+     ORDER BY e.start_at ASC`,
+    [user.id]
+  );
+
+  const ics = generateIcsFeed(eventsRes.rows, `${user.display_name} — HOI Calendar`);
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', 'inline; filename="hoi-calendar.ics"');
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.send(ics);
+}
+

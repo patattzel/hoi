@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { api } from './api';
 import type {
@@ -27,18 +27,31 @@ import { ThreadListView } from './components/ThreadListView';
 import { ThreadDetailView } from './components/ThreadDetailView';
 import { PaperStacksDock } from './components/PaperStacksDock';
 import { FocusReplyView } from './components/FocusReplyView';
-import { CalendarView } from './components/CalendarView';
-import { FilesView } from './components/FilesView';
-import { ClipsView } from './components/ClipsView';
-import { WorldView } from './components/WorldView';
-import { SendersView } from './components/SendersView';
-import { SettingsView } from './components/SettingsView';
 import { ComposeModal } from './components/ComposeModal';
 import { MergeModal } from './components/MergeModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { SelectionClipPopover } from './components/SelectionClipPopover';
+
+const CalendarView = lazy(() =>
+  import('./components/CalendarView').then((m) => ({ default: m.CalendarView }))
+);
+const FilesView = lazy(() =>
+  import('./components/FilesView').then((m) => ({ default: m.FilesView }))
+);
+const ClipsView = lazy(() =>
+  import('./components/ClipsView').then((m) => ({ default: m.ClipsView }))
+);
+const WorldView = lazy(() =>
+  import('./components/WorldView').then((m) => ({ default: m.WorldView }))
+);
+const SendersView = lazy(() =>
+  import('./components/SendersView').then((m) => ({ default: m.SendersView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
 
 const SPLIT_ELIGIBLE_VIEWS: ViewMode[] = [
   'imbox',
@@ -1109,11 +1122,13 @@ export const App: React.FC = () => {
             }}
           />
         ) : view === 'calendar' ? (
-          <CalendarView
-            locale={user.locale}
-            onOpenThread={(id) => void handleOpenThread(id)}
-            onToast={(m) => showToast(m)}
-          />
+          <Suspense fallback={<div className="empty-state">Kalender wird geladen…</div>}>
+            <CalendarView
+              locale={user.locale}
+              onOpenThread={(id) => void handleOpenThread(id)}
+              onToast={(m) => showToast(m)}
+            />
+          </Suspense>
         ) : view === 'screener' ? (
           <ScreenerView
             items={screenerItems}
@@ -1123,38 +1138,48 @@ export const App: React.FC = () => {
             onOpenThread={(id) => void handleOpenThread(id)}
           />
         ) : view === 'files' ? (
-          <FilesView
-            locale={user.locale}
-            activeAccountId={activeAccountId}
-            onOpenThread={(id) => void handleOpenThread(id)}
-            onPreviewFile={(f) => setPreviewFile(f)}
-          />
+          <Suspense fallback={<div className="empty-state">Dateien werden geladen…</div>}>
+            <FilesView
+              locale={user.locale}
+              activeAccountId={activeAccountId}
+              onOpenThread={(id) => void handleOpenThread(id)}
+              onPreviewFile={(f) => setPreviewFile(f)}
+            />
+          </Suspense>
         ) : view === 'clips' ? (
-          <ClipsView
-            locale={user.locale}
-            onOpenThread={(id) => void handleOpenThread(id)}
-            onToast={(m) => showToast(m)}
-          />
+          <Suspense fallback={<div className="empty-state">Clips werden geladen…</div>}>
+            <ClipsView
+              locale={user.locale}
+              onOpenThread={(id) => void handleOpenThread(id)}
+              onToast={(m) => showToast(m)}
+            />
+          </Suspense>
         ) : view === 'world' ? (
-          <WorldView locale={user.locale} onToast={(m) => showToast(m)} />
+          <Suspense fallback={<div className="empty-state">HOI World wird geladen…</div>}>
+            <WorldView locale={user.locale} onToast={(m) => showToast(m)} />
+          </Suspense>
         ) : view === 'senders' ? (
-          <SendersView
-            locale={user.locale}
-            isDark={isDark}
-            onChanged={refreshStacksAndSummary}
-            onToast={(m) => showToast(m)}
-            onOpenDossier={(sid) => setDossierSenderId(sid)}
-          />
+          <Suspense fallback={<div className="empty-state">Absender werden geladen…</div>}>
+            <SendersView
+              locale={user.locale}
+              isDark={isDark}
+              onChanged={refreshStacksAndSummary}
+              onToast={(m) => showToast(m)}
+              onOpenDossier={(sid) => setDossierSenderId(sid)}
+            />
+          </Suspense>
         ) : view === 'settings' ? (
-          <SettingsView
-            selectedAccountId={settingsAccountId}
-            initialStudioTab={settingsStudioTab}
-            prefillFilter={prefillSieveFilter}
-            onConsumePrefill={() => setPrefillSieveFilter(null)}
-            onUserUpdated={setUser}
-            onAccountsChanged={() => void bootstrap()}
-            onToast={(m) => showToast(m)}
-          />
+          <Suspense fallback={<div className="empty-state">Einstellungen werden geladen…</div>}>
+            <SettingsView
+              selectedAccountId={settingsAccountId}
+              initialStudioTab={settingsStudioTab}
+              prefillFilter={prefillSieveFilter}
+              onConsumePrefill={() => setPrefillSieveFilter(null)}
+              onUserUpdated={setUser}
+              onAccountsChanged={() => void bootstrap()}
+              onToast={(m) => showToast(m)}
+            />
+          </Suspense>
         ) : (() => {
           const listEl = (
             <ThreadListView

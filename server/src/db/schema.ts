@@ -367,6 +367,135 @@ CREATE TABLE IF NOT EXISTS collected_contacts (
 CREATE INDEX IF NOT EXISTS idx_collected_contacts_user ON collected_contacts(user_id, send_count DESC, last_used_at DESC);
 `;
 
-export async function runMigrations(db: DbClient): Promise<void> {
-  await db.exec(SCHEMA_SQL);
+export interface SchemaMigration {
+  version: number;
+  name: string;
+  sql: string;
 }
+
+export const MIGRATIONS: SchemaMigration[] = [
+  {
+    version: 1,
+    name: '001_initial_schema',
+    sql: SCHEMA_SQL,
+  },
+  {
+    version: 2,
+    name: '002_standards_caldav_imap_drafts_rules_imip_ai_jmap',
+    sql: `
+-- Calendar standards: CalDAV sync metadata, RRULE, Timezone, iMIP attendees, feed tokens
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS caldav_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS caldav_username TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS caldav_password_enc TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS caldav_ctag TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS caldav_sync_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;
+
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS rrule TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'UTC';
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS ical_uid TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS caldav_href TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS caldav_etag TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS rsvp_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS organizer_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS attendees_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS source_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_cal_events_ical_uid ON calendar_events(user_id, ical_uid) WHERE ical_uid != '';
+
+-- User-level token for subscribable /api/calendar/feed.ics, modular feature flags & local Ollama AI config
+ALTER TABLE users ADD COLUMN IF NOT EXISTS calendar_feed_token TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS features_json JSONB NOT NULL DEFAULT '{"world":true,"habits":true,"timeTracking":true,"clips":true,"ai":false}'::jsonb;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ollama_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ollama_model TEXT NOT NULL DEFAULT 'llama3.2';
+
+-- Store raw text/calendar part on messages for iMIP RSVP cards
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS ical_raw TEXT;
+
+-- Multi-folder IMAP sync state with UIDVALIDITY & CONDSTORE/HIGHESTMODSEQ
+CREATE TABLE IF NOT EXISTS imap_folder_state (
+  account_id TEXT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+  folder TEXT NOT NULL,
+  uid_validity BIGINT NOT NULL DEFAULT 0,
+  highest_modseq BIGINT NOT NULL DEFAULT 0,
+  last_uid INTEGER NOT NULL DEFAULT 0,
+  last_synced_at TIMESTAMPTZ,
+  PRIMARY KEY (account_id, folder)
+);
+
+-- Server-side & IMAP-synced Drafts (replaces localStorage-only drafts)
+CREATE TABLE IF NOT EXISTS drafts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id TEXT REFERENCES mail_accounts(id) ON DELETE SET NULL,
+  thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+  from_address TEXT NOT NULL DEFAULT '',
+  to_addresses JSONB NOT NULL DEFAULT '[]'::jsonb,
+  cc_addresses JSONB NOT NULL DEFAULT '[]'::jsonb,
+  subject TEXT NOT NULL DEFAULT '',
+  body_text TEXT NOT NULL DEFAULT '',
+  imap_uid INTEGER,
+  imap_folder TEXT NOT NULL DEFAULT 'Drafts',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_drafts_user ON drafts(user_id, updated_at DESC);
+
+-- Domain & Subject Screener rules (synced to ManageSieve)
+CREATE TABLE IF NOT EXISTS screener_rules (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  match_type TEXT NOT NULL CHECK (match_type IN ('sender', 'domain', 'subject')),
+  match_value TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('imbox', 'feed', 'paper_trail', 'blocked')),
+  sieve_synced BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(user_id, match_type, match_value)
+);
+CREATE INDEX IF NOT EXISTS idx_screener_rules_user ON screener_rules(user_id, match_type);
+
+-- Optional JMAP protocol support on mail_accounts
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS protocol TEXT NOT NULL DEFAULT 'imap';
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS jmap_session_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS jmap_token_enc TEXT NOT NULL DEFAULT '';
+`,
+  },
+  {
+    version: 3,
+    name: '003_fulltext_search_indexes',
+    sql: `
+CREATE INDEX IF NOT EXISTS idx_threads_fts ON threads
+  USING GIN (to_tsvector('simple', coalesce(subject, '') || ' ' || coalesce(snippet, '') || ' ' || coalesce(primary_sender_name, '') || ' ' || coalesce(primary_sender_email, '')));
+CREATE INDEX IF NOT EXISTS idx_messages_fts ON messages
+  USING GIN (to_tsvector('simple', coalesce(subject, '') || ' ' || coalesce(text_body, '')));
+CREATE INDEX IF NOT EXISTS idx_notes_fts ON notes
+  USING GIN (to_tsvector('simple', coalesce(content, '')));
+CREATE INDEX IF NOT EXISTS idx_attachments_fts ON attachments
+  USING GIN (to_tsvector('simple', coalesce(filename, '')));
+`,
+  },
+];
+
+export async function runMigrations(db: DbClient): Promise<void> {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  const appliedRes = await db.query<{ version: number }>(
+    `SELECT version FROM schema_migrations ORDER BY version ASC`
+  );
+  const applied = new Set(appliedRes.rows.map((r) => Number(r.version)));
+
+  for (const migration of MIGRATIONS) {
+    if (applied.has(migration.version)) continue;
+    await db.exec(migration.sql);
+    await db.query(
+      `INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING`,
+      [migration.version, migration.name]
+    );
+  }
+}
+

@@ -10,6 +10,7 @@ import {
   AuthedRequest,
   buildOidcLoginUrl,
   buildOidcLogoutUrl,
+  checkLoginRateLimit,
   createAuthMiddleware,
   createSession,
   destroySession,
@@ -64,7 +65,13 @@ import {
 import { isAddressAllowedForAccount, sendOutboundEmail } from '../services/smtpSender.js';
 import { ImapSyncWorker } from '../services/imapWorker.js';
 import { BubbleUpWorker } from '../services/bubbleUpWorker.js';
-import { createCalendarRouter } from './calendar.js';
+import { createAiRouter } from './ai.js';
+import { createCalendarRouter, serveTokenCalendarFeed } from './calendar.js';
+import { createDraftsRouter } from './drafts.js';
+import { createJmapRouter } from './jmap.js';
+import { createNotesClipsFilesRouter } from './notesClipsFiles.js';
+import { createScreenerRulesRouter, syncScreenerDecisionToSieve } from './rules.js';
+import { createWorldAdminRouter } from './worldAdmin.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -141,10 +148,22 @@ export function createApiRouter(
       res.setHeader('Content-Type', img.contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
       res.send(img.buffer);
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode || 502;
       res.status(status).send('Image unavailable');
+    }
+  });
+
+  // =========================================================================
+  // PUBLIC TOKEN-AUTHENTICATED CALENDAR FEED (.ics subscription without cookie)
+  // =========================================================================
+  router.get('/calendar/feed/:token.ics', async (req, res, next) => {
+    try {
+      await serveTokenCalendarFeed(db, String(req.params.token || ''), res);
+    } catch (err) {
+      next(err);
     }
   });
 
@@ -215,6 +234,17 @@ export function createApiRouter(
     try {
       const email = String(req.body?.email || '').trim().toLowerCase();
       const password = String(req.body?.password || '');
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      const limit = checkLoginRateLimit(`${clientIp}:${email}`);
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(limit.retryAfterSec));
+        res.status(429).json({
+          error: 'Zu viele Anmeldeversuche. Bitte später erneut versuchen.',
+          retryAfterSec: limit.retryAfterSec,
+        });
+        return;
+      }
+
       const userRes = await db.query<{
         id: string;
         email: string;
@@ -568,6 +598,13 @@ export function createApiRouter(
         void imapWorker.moveSenderMessagesOnImap(userId, senderEmail, 'inbox').catch(() => {});
       }
 
+      // Write Screener decision to ManageSieve so iPhone / other IMAP clients stay quiet too
+      void syncScreenerDecisionToSieve(db, userId, {
+        matchType: 'sender',
+        matchValue: senderEmail,
+        decision,
+      }).catch(() => {});
+
       res.json({ ok: true, senderId, decision });
     } catch (err) {
       next(err);
@@ -773,16 +810,33 @@ export function createApiRouter(
 
       if (q) {
         params.push(`%${q}%`);
-        const idx = params.length;
+        const likeIdx = params.length;
+        params.push(q);
+        const ftsIdx = params.length;
         conditions.push(`(
-          t.subject ILIKE $${idx}
-          OR t.snippet ILIKE $${idx}
-          OR t.primary_sender_name ILIKE $${idx}
-          OR t.primary_sender_email ILIKE $${idx}
-          OR EXISTS (SELECT 1 FROM notes n WHERE n.thread_id = t.id AND n.user_id = t.user_id AND n.content ILIKE $${idx})
+          to_tsvector('simple', coalesce(t.subject, '') || ' ' || coalesce(t.snippet, '') || ' ' || coalesce(t.primary_sender_name, '') || ' ' || coalesce(t.primary_sender_email, ''))
+            @@ plainto_tsquery('simple', $${ftsIdx})
+          OR t.subject ILIKE $${likeIdx}
+          OR t.snippet ILIKE $${likeIdx}
+          OR t.primary_sender_name ILIKE $${likeIdx}
+          OR t.primary_sender_email ILIKE $${likeIdx}
+          OR EXISTS (
+            SELECT 1 FROM notes n
+            WHERE n.thread_id = t.id AND n.user_id = t.user_id
+              AND (to_tsvector('simple', coalesce(n.content, '')) @@ plainto_tsquery('simple', $${ftsIdx}) OR n.content ILIKE $${likeIdx})
+          )
+          OR EXISTS (
+            SELECT 1 FROM attachments a
+            WHERE a.thread_id = t.id AND a.user_id = t.user_id
+              AND (to_tsvector('simple', coalesce(a.filename, '')) @@ plainto_tsquery('simple', $${ftsIdx}) OR a.filename ILIKE $${likeIdx})
+          )
           OR EXISTS (
             SELECT 1 FROM messages m
-            WHERE m.thread_id = t.id AND (m.text_body ILIKE $${idx} OR m.subject ILIKE $${idx})
+            WHERE m.thread_id = t.id AND (
+              to_tsvector('simple', coalesce(m.subject, '') || ' ' || coalesce(m.text_body, '')) @@ plainto_tsquery('simple', $${ftsIdx})
+              OR m.text_body ILIKE $${likeIdx}
+              OR m.subject ILIKE $${likeIdx}
+            )
           )
         )`);
       }
@@ -1029,11 +1083,20 @@ export function createApiRouter(
         return;
       }
 
-      if (typeof body.is_seen === 'boolean' || typeof body.is_golden === 'boolean') {
+      if (
+        typeof body.is_seen === 'boolean' ||
+        typeof body.is_golden === 'boolean' ||
+        typeof body.is_reply_later === 'boolean' ||
+        typeof body.is_set_aside === 'boolean' ||
+        typeof body.is_waiting_on === 'boolean'
+      ) {
         void imapWorker
           .syncThreadFlagsToImap(userId, String(id), {
             is_seen: typeof body.is_seen === 'boolean' ? body.is_seen : undefined,
             is_golden: typeof body.is_golden === 'boolean' ? body.is_golden : undefined,
+            is_reply_later: typeof body.is_reply_later === 'boolean' ? body.is_reply_later : undefined,
+            is_set_aside: typeof body.is_set_aside === 'boolean' ? body.is_set_aside : undefined,
+            is_waiting_on: typeof body.is_waiting_on === 'boolean' ? body.is_waiting_on : undefined,
           })
           .catch(() => {});
       }
@@ -1807,302 +1870,14 @@ export function createApiRouter(
   });
 
   // =========================================================================
-  // PRIVATE NOTES
+  // DOMAIN ROUTERS: Notes, Clips, Files, Snippets, Drafts, Rules, AI, JMAP & World
   // =========================================================================
-  router.post('/notes', async (req: AuthedRequest, res, next) => {
-    try {
-      const userId = req.user!.id;
-      const content = String(req.body?.content || '').trim();
-      const threadId = req.body?.threadId ? String(req.body.threadId) : null;
-      const senderId = req.body?.senderId ? String(req.body.senderId) : null;
-
-      if (!content) {
-        res.status(400).json({ error: 'Notiz darf nicht leer sein' });
-        return;
-      }
-
-      const id = uuidv4();
-      const created = await db.query(
-        `INSERT INTO notes (id, user_id, thread_id, sender_id, content)
-         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-        [id, userId, threadId, senderId, content]
-      );
-      res.status(201).json({ note: created.rows[0] });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.patch('/notes/:id', async (req: AuthedRequest, res, next) => {
-    try {
-      const userId = req.user!.id;
-      const content = String(req.body?.content || '').trim();
-      const updated = await db.query(
-        `UPDATE notes SET content = $1, updated_at = NOW()
-         WHERE id = $2 AND user_id = $3 RETURNING *`,
-        [content, req.params.id, userId]
-      );
-      if (updated.rows.length === 0) {
-        res.status(404).json({ error: 'Notiz nicht gefunden' });
-        return;
-      }
-      res.json({ note: updated.rows[0] });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.delete('/notes/:id', async (req: AuthedRequest, res, next) => {
-    try {
-      await db.query(`DELETE FROM notes WHERE id = $1 AND user_id = $2`, [
-        req.params.id,
-        req.user!.id,
-      ]);
-      res.json({ ok: true });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // =========================================================================
-  // CLIP IT (Saved Email Snippets)
-  // =========================================================================
-  router.get('/clips', async (req: AuthedRequest, res, next) => {
-    try {
-      const q = String(req.query.q || '').trim();
-      const params: unknown[] = [req.user!.id];
-      let where = 'WHERE user_id = $1';
-      if (q) {
-        params.push(`%${q}%`);
-        where += ` AND (quote_text ILIKE $2 OR note ILIKE $2 OR sender_name ILIKE $2 OR thread_subject ILIKE $2)`;
-      }
-      const rows = await db.query(
-        `SELECT * FROM clips ${where} ORDER BY created_at DESC LIMIT 200`,
-        params
-      );
-      res.json({ clips: rows.rows });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.post('/clips', async (req: AuthedRequest, res, next) => {
-    try {
-      const userId = req.user!.id;
-      const quoteText = String(req.body?.quoteText || '').trim();
-      if (!quoteText) {
-        res.status(400).json({ error: 'Clip-Text fehlt' });
-        return;
-      }
-      const id = uuidv4();
-      const created = await db.query(
-        `INSERT INTO clips (id, user_id, thread_id, message_id, sender_email, sender_name, thread_subject, quote_text, note)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-        [
-          id,
-          userId,
-          req.body?.threadId || null,
-          req.body?.messageId || null,
-          String(req.body?.senderEmail || ''),
-          String(req.body?.senderName || ''),
-          String(req.body?.threadSubject || ''),
-          quoteText,
-          String(req.body?.note || ''),
-        ]
-      );
-      res.status(201).json({ clip: created.rows[0] });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.delete('/clips/:id', async (req: AuthedRequest, res, next) => {
-    try {
-      await db.query(`DELETE FROM clips WHERE id = $1 AND user_id = $2`, [
-        req.params.id,
-        req.user!.id,
-      ]);
-      res.json({ ok: true });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // =========================================================================
-  // GLOBAL FILES VIEW (All Attachments Across All Threads)
-  // =========================================================================
-  router.get('/files', async (req: AuthedRequest, res, next) => {
-    try {
-      const userId = req.user!.id;
-      const q = String(req.query.q || '').trim();
-      const type = String(req.query.type || 'all');
-      const accountId = String(req.query.accountId || '').trim();
-
-      const params: unknown[] = [userId];
-      const conds: string[] = ['a.user_id = $1'];
-
-      if (accountId && accountId !== 'all') {
-        params.push(accountId);
-        conds.push(`m.account_id = $${params.length}`);
-      }
-
-      if (q) {
-        params.push(`%${q}%`);
-        const idx = params.length;
-        conds.push(`(a.filename ILIKE $${idx} OR t.subject ILIKE $${idx} OR m.from_name ILIKE $${idx})`);
-      }
-      if (type === 'pdf') {
-        conds.push(`a.content_type ILIKE '%pdf%'`);
-      } else if (type === 'image') {
-        conds.push(`a.content_type ILIKE 'image/%'`);
-      } else if (type === 'doc') {
-        conds.push(`(a.content_type ILIKE 'text/%' OR a.content_type ILIKE '%word%' OR a.content_type ILIKE '%sheet%' OR a.content_type ILIKE '%document%')`);
-      }
-
-      const rows = await db.query(
-        `SELECT a.id, a.filename, a.content_type, a.size_bytes, a.created_at,
-                a.thread_id, a.message_id,
-                t.subject AS thread_subject,
-                m.from_name, m.from_email, m.received_at
-         FROM attachments a
-         JOIN threads t ON t.id = a.thread_id
-         JOIN messages m ON m.id = a.message_id
-         WHERE t.trashed_at IS NULL AND ${conds.join(' AND ')}
-         ORDER BY m.received_at DESC
-         LIMIT 200`,
-        params
-      );
-
-      res.json({ files: rows.rows });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.get('/files/:id/download', async (req: AuthedRequest, res, next) => {
-    try {
-      const attRes = await db.query<{
-        filename: string;
-        content_type: string;
-        storage_path: string;
-      }>(
-        `SELECT filename, content_type, storage_path FROM attachments WHERE id = $1 AND user_id = $2`,
-        [req.params.id, req.user!.id]
-      );
-      if (attRes.rows.length === 0) {
-        res.status(404).send('Datei nicht gefunden');
-        return;
-      }
-      const att = attRes.rows[0];
-      const fullPath = path.join(config.attachmentsDir, path.basename(att.storage_path));
-      const data = await fs.readFile(fullPath);
-
-      res.setHeader('Content-Type', att.content_type);
-      res.setHeader(
-        'Content-Disposition',
-        `${req.query.inline === '1' ? 'inline' : 'attachment'}; filename="${att.filename.replace(/"/g, '')}"`
-      );
-      res.send(data);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // =========================================================================
-  // HOI WORLD (Admin API)
-  // =========================================================================
-  router.get('/world/posts', async (req: AuthedRequest, res, next) => {
-    try {
-      const [posts, subs] = await Promise.all([
-        db.query(
-          `SELECT * FROM world_posts WHERE user_id = $1 ORDER BY published_at DESC`,
-          [req.user!.id]
-        ),
-        db.query(
-          `SELECT id, email, confirmed, created_at FROM world_subscribers WHERE user_id = $1 ORDER BY created_at DESC`,
-          [req.user!.id]
-        ),
-      ]);
-      res.json({
-        posts: posts.rows,
-        subscribers: subs.rows,
-        worldEmail: `world@${config.cloudron.smtp.domain}`,
-        publicUrl: `${config.appOrigin}/world`,
-        rssUrl: `${config.appOrigin}/world/feed.xml`,
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.post('/world/posts', async (req: AuthedRequest, res, next) => {
-    try {
-      const user = req.user!;
-      const title = String(req.body?.title || '').trim();
-      const rawBody = String(req.body?.body || '').trim();
-      if (!title || !rawBody) {
-        res.status(400).json({ error: 'Titel und Text erforderlich' });
-        return;
-      }
-
-      const id = uuidv4();
-      const slug = `${slugify(title)}-${id.slice(0, 5)}`;
-      const html = formatComposedTextToHtml(rawBody);
-      const sanitized = sanitizeEmailHtml(html, rawBody);
-
-      const created = await db.query(
-        `INSERT INTO world_posts (id, user_id, slug, title, content_html, content_text, excerpt, published, published_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, NOW()) RETURNING *`,
-        [id, user.id, slug, title, sanitized.html, rawBody, sanitized.textSnippet]
-      );
-
-      // Notify confirmed subscribers if SMTP is active
-      if (config.cloudron.smtp.enabled) {
-        const subs = await db.query<{ email: string }>(
-          `SELECT email FROM world_subscribers WHERE user_id = $1 AND confirmed = TRUE`,
-          [user.id]
-        );
-        for (const s of subs.rows) {
-          void sendOutboundEmail(db, {
-            userId: user.id,
-            from: { name: user.world_title || user.display_name, address: user.email },
-            to: [{ name: '', address: s.email }],
-            subject: title,
-            text: `${rawBody}\n\nOnline lesen: ${config.appOrigin}/world/${slug}`,
-            html: `${sanitized.html}<hr/><p><a href="${config.appOrigin}/world/${slug}">Im Web lesen</a></p>`,
-          }).catch(() => {});
-        }
-      }
-
-      res.status(201).json({ post: created.rows[0] });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.delete('/world/posts/:id', async (req: AuthedRequest, res, next) => {
-    try {
-      await db.query(`DELETE FROM world_posts WHERE id = $1 AND user_id = $2`, [
-        req.params.id,
-        req.user!.id,
-      ]);
-      res.json({ ok: true });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.delete('/world/subscribers/:id', async (req: AuthedRequest, res, next) => {
-    try {
-      await db.query(`DELETE FROM world_subscribers WHERE id = $1 AND user_id = $2`, [
-        req.params.id,
-        req.user!.id,
-      ]);
-      res.json({ ok: true });
-    } catch (err) {
-      next(err);
-    }
-  });
+  router.use('/', createNotesClipsFilesRouter(db));
+  router.use('/', createWorldAdminRouter(db));
+  router.use('/', createDraftsRouter(db, imapWorker));
+  router.use('/', createScreenerRulesRouter(db));
+  router.use('/', createAiRouter(db));
+  router.use('/', createJmapRouter(db));
 
   // =========================================================================
   // SETTINGS, MAIL ACCOUNTS & CLOUDRON MULTI-MAILBOX CONNECT
@@ -2812,6 +2587,15 @@ export function createApiRouter(
       }
       if (typeof body.world_title === 'string') setField('world_title', body.world_title.trim());
       if (typeof body.world_bio === 'string') setField('world_bio', body.world_bio.trim());
+      if (body.features_json && typeof body.features_json === 'object') {
+        setField('features_json', JSON.stringify(body.features_json));
+      }
+      if (typeof body.ollama_url === 'string') {
+        setField('ollama_url', body.ollama_url.trim().replace(/\/$/, ''));
+      }
+      if (typeof body.ollama_model === 'string' && body.ollama_model.trim()) {
+        setField('ollama_model', body.ollama_model.trim());
+      }
 
       if (sets.length === 0) {
         res.status(400).json({ error: 'Keine Felder angegeben' });
@@ -2827,69 +2611,6 @@ export function createApiRouter(
         params
       );
       res.json({ user: updated.rows[0] });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // =========================================================================
-  // REUSABLE SNIPPETS / TEXTBAUSTEINE
-  // =========================================================================
-  router.get('/snippets', async (req: AuthedRequest, res, next) => {
-    try {
-      const rows = await db.query(
-        `SELECT id, shortcut, title, body, created_at
-         FROM snippets
-         WHERE user_id = $1
-         ORDER BY shortcut ASC`,
-        [req.user!.id]
-      );
-      res.json({ snippets: rows.rows });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.post('/snippets', async (req: AuthedRequest, res, next) => {
-    try {
-      const userId = req.user!.id;
-      const rawShortcut = String(req.body?.shortcut || '')
-        .trim()
-        .toLowerCase()
-        .replace(/^\/+/, '')
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 32);
-      const title = String(req.body?.title || '').trim().slice(0, 120);
-      const bodyText = String(req.body?.body || '').trim().slice(0, 4000);
-
-      if (!rawShortcut || !title || !bodyText) {
-        res.status(400).json({ error: 'Kürzel, Titel und Text sind erforderlich.' });
-        return;
-      }
-
-      const id = uuidv4();
-      const saved = await db.query(
-        `INSERT INTO snippets (id, user_id, shortcut, title, body)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (user_id, shortcut)
-         DO UPDATE SET title = EXCLUDED.title, body = EXCLUDED.body
-         RETURNING id, shortcut, title, body, created_at`,
-        [id, userId, rawShortcut, title, bodyText]
-      );
-      res.status(201).json({ snippet: saved.rows[0] });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.delete('/snippets/:id', async (req: AuthedRequest, res, next) => {
-    try {
-      await db.query(`DELETE FROM snippets WHERE id = $1 AND user_id = $2`, [
-        req.params.id,
-        req.user!.id,
-      ]);
-      res.json({ ok: true });
     } catch (err) {
       next(err);
     }
