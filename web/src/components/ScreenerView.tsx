@@ -78,7 +78,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           <p className="page-subtitle">{t.screenerSubtitle}</p>
         </div>
         {items.length > 0 && (
-          <span style={{ fontSize: 12.5, color: 'var(--ink-3)', display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+          <span className="screener-kbd-legend" style={{ fontSize: 12.5, color: 'var(--ink-3)', display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
             <kbd>1</kbd>/<kbd>Y</kbd> {t.imbox} · <kbd>2</kbd>/<kbd>F</kbd> {t.feed} · <kbd>3</kbd>/<kbd>P</kbd> {t.paperTrail} · <kbd>4</kbd>/<kbd>N</kbd> {t.blockSender} · <kbd>J</kbd>/<kbd>K</kbd>
           </span>
         )}
@@ -126,7 +126,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     >
                       {initials}
                     </div>
-                    <div>
+                    <div className="screener-sender-text">
                       <div className="screener-sender-name">{item.name || item.email}</div>
                       <div className="screener-sender-email">
                         {item.email} · {item.domain}
@@ -134,7 +134,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div className="screener-card-meta">
                     {isReceipt ? (
                       <span className="screener-signal-chip recommend-paper">
                         <Receipt size={11} />

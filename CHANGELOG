@@ -1,3 +1,7 @@
+[1.4.1]
+* Mobile-UX & iOS-Fix: Schwarzer Hintergrund im Mail-Iframe bei iOS-System-Dark-Mode im hellen HOI-Theme behoben (explizites `color-scheme` + Hintergrundfarbe pro Theme).
+* Mobile-Screener überarbeitet: abgeschnittene Badges behoben, Desktop-Tastaturkürzel auf Touch-Geräten ausgeblendet, daumenfreundliches 2×2-Aktionsraster (44 px Touch-Ziele), Safe-Area-Insets (`viewport-fit=cover`) und sauberes Touch-Scrolling.
+
 [1.4.0]
 * Sicherheitshärtung: strikte CORS-Policy, Helmet-Header (CSP, X-Frame-Options, Referrer-Policy), __Host-Session-Cookies, sandboxed Mail-Iframes ohne Skripte (mit sicheren Newsletter-Styles), gehärteter Bildproxy (Redirects, DNS-Rebinding, CGNAT/IPv6, kein SVG), Inline-Allowlist & RFC-6266-Dateinamen für Anhänge, Login-Rate-Limit sowie geschütztes HOI-World-Publishing.
 * Kalender-Standards & CalDAV: RFC-4791-CalDAV-Client mit X-HOI-Properties, volle Zeitzonen-Unterstützung (IANA, VTIMEZONE, Outlook Windows-Zeitzonen) und RRULE-Expansion über ical.js sowie abonnierbarer Token-Feed (`/api/calendar/feed/<token>.ics`).
