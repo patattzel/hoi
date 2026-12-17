@@ -1,3 +1,9 @@
+[1.4.0]
+* Sicherheitshärtung: strikte CORS-Policy, Helmet-Header (CSP, X-Frame-Options, Referrer-Policy), __Host-Session-Cookies, sandboxed Mail-Iframes ohne Skripte (mit sicheren Newsletter-Styles), gehärteter Bildproxy (Redirects, DNS-Rebinding, CGNAT/IPv6, kein SVG), Inline-Allowlist & RFC-6266-Dateinamen für Anhänge, Login-Rate-Limit sowie geschütztes HOI-World-Publishing.
+* Kalender-Standards & CalDAV: RFC-4791-CalDAV-Client mit X-HOI-Properties, volle Zeitzonen-Unterstützung (IANA, VTIMEZONE, Outlook Windows-Zeitzonen) und RRULE-Expansion über ical.js sowie abonnierbarer Token-Feed (`/api/calendar/feed/<token>.ics`).
+* Mail trifft Zeit & Standards: Ein-Klick-iMIP-RSVP (Zusagen/Vielleicht/Absagen mit METHOD:REPLY), Konfliktprüfung, «Zeit einplanen» direkt aus der Postrunde, IMAP-Multi-Folder-Sync (UIDVALIDITY/CONDSTORE) mit Keyword-Rückschreiben ($HoiReplyLater, $HoiSetAside, $HoiWaiting), server-/IMAP-synchronisierte Entwürfe sowie Domain-/Betreff-Screener-Regeln mit ManageSieve-Sync.
+* Tempo, Offline & Optionales: Code-Splitting, IndexedDB-Cache & Offline-Outbox, Postgres-Volltextsuche (inkl. Anhänge), optionale lokale KI (Ollama) mit Quellenangaben, JMAP-Client (RFC 8620/8621) und versionierte DB-Migrationen.
+
 [1.3.0]
 * Unterhaltungen aus Liste und Detailansicht in den Papierkorb verschieben, auch per Mehrfachauswahl, Entf oder Wischgeste nach links.
 * Zehn Sekunden lang rückgängig machen oder später im Papierkorb wiederherstellen. Notizen und Schritte bleiben erhalten.
